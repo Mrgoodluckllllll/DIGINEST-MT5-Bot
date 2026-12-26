@@ -13,7 +13,7 @@ MT5_PASSWORD = os.environ["MT5_PASSWORD"].strip()
 MT5_SERVER = os.environ["MT5_SERVER"].strip()
 CHAT_ID = "8896025838"
 MODE = os.environ.get("MODE", "trade").strip().lower()
-SYMBOLS = ["GBP/USD", "XAU/USD"]
+SYMBOLS = ["EUR/JPY", "XAU/USD"]
 import time
 def send_telegram(message):
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
@@ -90,7 +90,8 @@ def manage_breakeven():
             already = sl >= entry if is_buy else sl <= entry
             print("Manager check:", p.get("symbol"), side, entry, current, sl, "hit:", hit, "already BE:", already)
             if hit and not already:
-                req = urllib.request.Request(f"https://api.tickerall.com/v1/accounts/{account_id}/positions/{ticket}", data=json.dumps({"stopLoss": round(entry, 5)}).encode(), headers=headers, method="PATCH")
+                be_decimals = 2 if "XAU" in str(p.get("symbol", "")).upper() else 3
+                req = urllib.request.Request(f"https://api.tickerall.com/v1/accounts/{account_id}/positions/{ticket}", data=json.dumps({"stopLoss": round(entry, be_decimals)}).encode(), headers=headers, method="PATCH")
                 with urllib.request.urlopen(req, timeout=60) as r:
                     print("Breakeven result:", r.read().decode())
                 send_telegram(f"🛡️ BREAKEVEN SET\n\nPair: {p.get('symbol')}\nEntry: {entry}\nSL don move go entry. Risk-free now.")
@@ -195,7 +196,8 @@ def place_trade(symbol, signal, sl, tp, score):
     if positions and score < 9:
         print(f"Skip {symbol}: another trade open and score {score}/10 below 9")
         return {"skipped": "another_trade_open", "symbol": symbol}
-    order = post(f"https://api.tickerall.com/v1/accounts/{account_id}/orders", {"type": "market", "symbol": symbol.replace("/", ""), "side": "BUY" if "BUY" in signal else "SELL", "volume": 0.01, "stopLoss": round(sl, 5), "takeProfit": round(tp, 5), "comment": "PocketSignalBot"})
+    order_decimals = 2 if symbol == "XAU/USD" else 3
+    order = post(f"https://api.tickerall.com/v1/accounts/{account_id}/orders", {"type": "market", "symbol": symbol.replace("/", ""), "side": "BUY" if "BUY" in signal else "SELL", "volume": 0.01, "stopLoss": round(sl, order_decimals), "takeProfit": round(tp, order_decimals), "comment": "PocketSignalBot"})
     print("Trade result:", order)
     diagnostic_log("trade_result", order)
     return order
@@ -207,7 +209,7 @@ def news_block(symbol):
     except Exception as e:
         print("News calendar error, allow signal:", e)
         return None
-    currencies = ["USD", "GBP"] if symbol == "GBP/USD" else ["USD"]
+    currencies = ["EUR", "JPY"] if symbol == "EUR/JPY" else ["USD"]
     now = datetime.now(timezone.utc)
     for event in events:
         if event.get("impact") != "High" or event.get("country") not in currencies:
@@ -450,7 +452,7 @@ for symbol in SYMBOLS:
     smc_down = bos_down or fvg_down
     buy_score = sum([ema9 > ema21, price > ema50, 55 <= rsi_value <= 70, macd_hist > 0 and macd_hist > macd_hist_prev, adx_value >= 25, st_direction == 1, trend_1h_up and trend_4h_up, trend_5m_up, price > vwap_value, smc_up])
     sell_score = sum([ema9 < ema21, price < ema50, 30 <= rsi_value <= 45, macd_hist < 0 and macd_hist < macd_hist_prev, adx_value >= 25, st_direction == -1, trend_1h_down and trend_4h_down, trend_5m_down, price < vwap_value, smc_down])
-    decimals = 2 if symbol == "XAU/USD" else 5
+    decimals = 2 if symbol == "XAU/USD" else 3
     fmt = lambda x: f"{x:.{decimals}f}"
     signal = None
     score = 0
