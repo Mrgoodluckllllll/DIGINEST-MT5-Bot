@@ -1,4 +1,4 @@
-     import os
+import os
 import json
 import sys
 import traceback
@@ -6,7 +6,6 @@ import urllib.request
 import urllib.parse
 from datetime import datetime, timezone, timedelta
 BOT_TOKEN = os.environ["BOT_TOKEN"].strip()
-TWELVE_API_KEY = os.environ["TWELVE_API_KEY"].strip()
 TICKERALL_API_KEY = os.environ["TICKERALL_API_KEY"].strip()
 MT5_LOGIN = int(os.environ["MT5_LOGIN"])
 MT5_PASSWORD = os.environ["MT5_PASSWORD"].strip()
@@ -223,13 +222,24 @@ def news_block(symbol):
             return f"{event.get('country')} {event.get('title')} in {int((event_time-now).total_seconds()/60)} mins"
     return None
 def get_candles(symbol, interval="15min"):
-    params = urllib.parse.urlencode({"symbol": symbol, "interval": interval, "outputsize": 2000 if interval == "15min" else 200, "apikey": TWELVE_API_KEY, "timezone": "UTC"})
-    url = f"https://api.twelvedata.com/time_series?{params}"
-    with urllib.request.urlopen(url, timeout=20) as r:
+    headers, account_id = tickerall_session()
+    timeframe = "M15" if interval == "15min" else "M5"
+    hours = 504 if interval == "15min" else 72
+    params = urllib.parse.urlencode({"symbol": symbol.replace("/", ""), "timeframe": timeframe, "hours": hours})
+    req = urllib.request.Request(f"https://api.tickerall.com/v1/accounts/{account_id}/candles?{params}", headers=headers)
+    with urllib.request.urlopen(req, timeout=60) as r:
         data = json.loads(r.read().decode())
-    if "values" not in data:
-        raise Exception(f"TwelveData error {symbol} {interval}: {data}")
-    return list(reversed(data["values"]))
+    raw = data.get("candles") or data.get("data") or data.get("items") or [] if isinstance(data, dict) else data
+    candles = []
+    for c in raw:
+        ts = c.get("timestamp") or c.get("time") or c.get("datetime") or c.get("openTime")
+        dt = parse_time(ts)
+        candles.append({"datetime": dt.isoformat(), "open": str(c["open"]), "high": str(c["high"]), "low": str(c["low"]), "close": str(c["close"]), "volume": float(c.get("tickVolume") or c.get("tick_volume") or c.get("volume") or 0)})
+    candles.sort(key=lambda c: c["datetime"])
+    if len(candles) < 100:
+        raise Exception(f"MT5 candles too small {symbol} {interval}: {len(candles)} raw={data}")
+    print(symbol, interval, "DATA SOURCE: MT5 ONLY", "candles:", len(candles), "last:", candles[-1])
+    return candles
 def resample(candles, minutes):
     groups = {}
     order = []
@@ -368,7 +378,7 @@ def vwap(candles, period=50):
     print("VWAP candles:", len(use), "Total volume:", total_volume)
     if total_volume > 0:
         return total_pv / total_volume
-    print("VWAP warning: TwelveData volume na 0, using average fallback")
+    print("VWAP warning: volume na 0, using average fallback")
     return sum((float(c["high"]) + float(c["low"]) + float(c["close"])) / 3 for c in use) / len(use)
 def fvg_direction(candles, lookback=20):
     fvg_up = False
@@ -416,6 +426,12 @@ def choch_direction(candles, atr_value, lookback=60):
         if strong_break and down_structure and recent_closes[-1] > last_high + buffer and any(c <= last_high for c in recent_closes[:-1]):
             choch_up = True
     return choch_up, choch_down
+if MODE == "test":
+    for symbol in SYMBOLS:
+        get_candles(symbol, "15min")
+        get_candles(symbol, "5min")
+    print("TEST DONE: candle check only, no trade")
+    exit()
 if MODE != "report":
     manage_breakeven()
     minute = datetime.now(timezone.utc).minute
