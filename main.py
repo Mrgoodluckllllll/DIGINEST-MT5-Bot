@@ -1,4 +1,4 @@
-import os
+     import os
 import json
 import sys
 import traceback
@@ -542,7 +542,8 @@ for symbol in SYMBOLS:
             print(symbol, "Trade skipped:", trade.get("skipped"))
             signal = None
         else:
-            choch_text = "Bullish CHoCH ✅" if choch_up else "Bearish CHoCH ✅" if choch_down else "No CHoCH against signal ✅"
-            send_telegram(f"{signal} - FOREX SIGNAL\n\nPair: {symbol}\nTimeframe: 15 Minutes\nConfirmation: 4H + 1H + 5M + SMC\nCHoCH: {choch_text}\nStrength: {score}/10\n📰 News: Clear, no high-impact news near\n\nEntry: {fmt(price)}\nStop Loss: {fmt(sl)}\nTake Profit 1: {fmt(tp1)}\nTake Profit 2: {fmt(tp2)}\n\nRSI: {rsi_value:.1f}\nADX: {adx_value:.1f}\n\n⚠️ No signal is 100% sure. Use proper risk management.")
+            direction = "BUY" if "BUY" in signal else "SELL"
+            choch_text = "Bullish aligned ✅" if choch_up else "Bearish aligned ✅" if choch_down else "None against signal ✅"
+            send_telegram(f"🚨 TRADE PLACED\n\nPair: {symbol}\nDirection: {direction}\nEntry: {fmt(price)}\nSL: {fmt(sl)}\nTP1: {fmt(tp1)}\nTP2: {fmt(tp2)}\n\nScore: {score}/10\nADX: {adx_value:.1f}\nRSI: {rsi_value:.1f}\nCHoCH: {choch_text}\nNews: Clear ✅\nLot: 0.01")
     if signal:
         break
