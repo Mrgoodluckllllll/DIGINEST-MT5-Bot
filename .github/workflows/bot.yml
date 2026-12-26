@@ -27,7 +27,7 @@ jobs:
       - name: Run bot
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
-          TWELVE_API_KEY: ${{ secrets.TWELVE_API_KEY }}
+          
           TICKERALL_API_KEY: ${{ secrets.TICKERALL_API_KEY }}
           MT5_LOGIN: ${{ secrets.MT5_LOGIN }}
           MT5_PASSWORD: ${{ secrets.MT5_PASSWORD }}
