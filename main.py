@@ -388,6 +388,34 @@ def fvg_direction(candles, lookback=20):
             if not filled:
                 fvg_up, fvg_down = False, True
     return fvg_up, fvg_down
+def choch_direction(candles, atr_value, lookback=60):
+    use = candles[-lookback:]
+    swing_highs = []
+    swing_lows = []
+    for i in range(2, len(use) - 2):
+        high = float(use[i]["high"])
+        low = float(use[i]["low"])
+        if high > float(use[i-1]["high"]) and high > float(use[i-2]["high"]) and high > float(use[i+1]["high"]) and high > float(use[i+2]["high"]):
+            swing_highs.append((i, high))
+        if low < float(use[i-1]["low"]) and low < float(use[i-2]["low"]) and low < float(use[i+1]["low"]) and low < float(use[i+2]["low"]):
+            swing_lows.append((i, low))
+    choch_up = False
+    choch_down = False
+    if len(swing_highs) >= 2 and len(swing_lows) >= 2:
+        last_high, prev_high = swing_highs[-1][1], swing_highs[-2][1]
+        last_low, prev_low = swing_lows[-1][1], swing_lows[-2][1]
+        recent = use[-4:]
+        recent_closes = [float(c["close"]) for c in recent]
+        break_body = abs(float(recent[-1]["close"]) - float(recent[-1]["open"]))
+        strong_break = break_body >= atr_value * 0.5
+        buffer = atr_value * 0.05
+        up_structure = last_high > prev_high and last_low > prev_low
+        down_structure = last_high < prev_high and last_low < prev_low
+        if strong_break and up_structure and recent_closes[-1] < last_low - buffer and any(c >= last_low for c in recent_closes[:-1]):
+            choch_down = True
+        if strong_break and down_structure and recent_closes[-1] > last_high + buffer and any(c <= last_high for c in recent_closes[:-1]):
+            choch_up = True
+    return choch_up, choch_down
 if MODE != "report":
     manage_breakeven()
     minute = datetime.now(timezone.utc).minute
@@ -448,8 +476,9 @@ for symbol in SYMBOLS:
     bos_up = float(candles[-1]["close"]) > swing_high
     bos_down = float(candles[-1]["close"]) < swing_low
     fvg_up, fvg_down = fvg_direction(candles)
-    smc_up = bos_up or fvg_up
-    smc_down = bos_down or fvg_down
+    choch_up, choch_down = choch_direction(candles, atr_value)
+    smc_up = bos_up or fvg_up or choch_up
+    smc_down = bos_down or fvg_down or choch_down
     buy_score = sum([ema9 > ema21, price > ema50, 55 <= rsi_value <= 70, macd_hist > 0 and macd_hist > macd_hist_prev, adx_value >= 25, st_direction == 1, trend_1h_up and trend_4h_up, trend_5m_up, price > vwap_value, smc_up])
     sell_score = sum([ema9 < ema21, price < ema50, 30 <= rsi_value <= 45, macd_hist < 0 and macd_hist < macd_hist_prev, adx_value >= 25, st_direction == -1, trend_1h_down and trend_4h_down, trend_5m_down, price < vwap_value, smc_down])
     decimals = 2 if symbol == "XAU/USD" else 3
@@ -470,12 +499,18 @@ for symbol in SYMBOLS:
         risk = sl - price
         tp1 = price - (risk * 1.5)
         tp2 = price - (risk * 2.5)
-    print(symbol, fmt(price), "BUY:", buy_score, "SELL:", sell_score, "ADX:", round(adx_value,1), "RSI:", round(rsi_value,1), "MACD_HIST:", round(macd_hist,5), "4H:", "UP" if trend_4h_up else "DOWN", "1H:", "UP" if trend_1h_up else "DOWN", "5M:", "UP" if trend_5m_up else "DOWN" if trend_5m_down else "FLAT", "SMC_UP:", smc_up, "SMC_DOWN:", smc_down, "BOS_UP:", bos_up, "BOS_DOWN:", bos_down, "FVG_UP:", fvg_up, "FVG_DOWN:", fvg_down, "ATR:", fmt(atr_value), "EMA21:", fmt(ema21), "DIST:", round(abs(price - ema21) / atr_value, 2), "VWAP:", fmt(vwap_value))
-    if signal and "BUY" in signal and smc_down:
+    print(symbol, fmt(price), "BUY:", buy_score, "SELL:", sell_score, "ADX:", round(adx_value,1), "RSI:", round(rsi_value,1), "MACD_HIST:", round(macd_hist,5), "4H:", "UP" if trend_4h_up else "DOWN", "1H:", "UP" if trend_1h_up else "DOWN", "5M:", "UP" if trend_5m_up else "DOWN" if trend_5m_down else "FLAT", "SMC_UP:", smc_up, "SMC_DOWN:", smc_down, "BOS_UP:", bos_up, "BOS_DOWN:", bos_down, "FVG_UP:", fvg_up, "FVG_DOWN:", fvg_down, "CHOCH_UP:", choch_up, "CHOCH_DOWN:", choch_down, "ATR:", fmt(atr_value), "EMA21:", fmt(ema21), "DIST:", round(abs(price - ema21) / atr_value, 2), "VWAP:", fmt(vwap_value))
+    if signal and "BUY" in signal and smc_down and not smc_up:
         print(symbol, "SMC block: BUY signal but SMC_DOWN dey, no fight structure")
         signal = None
-    if signal and "SELL" in signal and smc_up:
+    if signal and "SELL" in signal and smc_up and not smc_down:
         print(symbol, "SMC block: SELL signal but SMC_UP dey, no fight structure")
+        signal = None
+    if signal and "BUY" in signal and choch_down:
+        print(symbol, "CHoCH block: BUY signal but bearish CHoCH dey, structure don change")
+        signal = None
+    if signal and "SELL" in signal and choch_up:
+        print(symbol, "CHoCH block: SELL signal but bullish CHoCH dey, structure don change")
         signal = None
     if signal and "BUY" in signal and not ((trend_1h_up and trend_4h_up and trend_5m_up and (smc_up or score >= 8)) or (score >= 8 and adx_value >= 35 and smc_up and trend_5m_up and (trend_4h_up or trend_1h_up)) or (score >= 7 and adx_value >= 40 and trend_1h_up and trend_4h_up and not trend_5m_down and not smc_down)):
         print(symbol, "Confirmation block: BUY confirmation no complete")
@@ -507,6 +542,7 @@ for symbol in SYMBOLS:
             print(symbol, "Trade skipped:", trade.get("skipped"))
             signal = None
         else:
-            send_telegram(f"{signal} - FOREX SIGNAL\n\nPair: {symbol}\nTimeframe: 15 Minutes\nConfirmation: 4H + 1H + 5M + SMC\nStrength: {score}/10\n📰 News: Clear, no high-impact news near\n\nEntry: {fmt(price)}\nStop Loss: {fmt(sl)}\nTake Profit 1: {fmt(tp1)}\nTake Profit 2: {fmt(tp2)}\n\nRSI: {rsi_value:.1f}\nADX: {adx_value:.1f}\n\n⚠️ No signal is 100% sure. Use proper risk management.")
+            choch_text = "Bullish CHoCH ✅" if choch_up else "Bearish CHoCH ✅" if choch_down else "No CHoCH against signal ✅"
+            send_telegram(f"{signal} - FOREX SIGNAL\n\nPair: {symbol}\nTimeframe: 15 Minutes\nConfirmation: 4H + 1H + 5M + SMC\nCHoCH: {choch_text}\nStrength: {score}/10\n📰 News: Clear, no high-impact news near\n\nEntry: {fmt(price)}\nStop Loss: {fmt(sl)}\nTake Profit 1: {fmt(tp1)}\nTake Profit 2: {fmt(tp2)}\n\nRSI: {rsi_value:.1f}\nADX: {adx_value:.1f}\n\n⚠️ No signal is 100% sure. Use proper risk management.")
     if signal:
         break
