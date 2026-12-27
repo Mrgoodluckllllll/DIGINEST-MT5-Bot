@@ -9,7 +9,7 @@ TICKERALL_API_KEY = os.environ["TICKERALL_API_KEY"].strip()
 MT5_LOGIN = int(os.environ["MT5_LOGIN"])
 MT5_PASSWORD = os.environ["MT5_PASSWORD"].strip()
 MT5_SERVER = os.environ["MT5_SERVER"].strip()
-SYMBOLS = ["EUR/JPY", "XAU/USD"]
+SYMBOLS = ["XAU/USD"]
 HOURS = int(os.environ.get("BACKTEST_HOURS", "2160"))
 
 def parse_time(raw):
@@ -308,16 +308,15 @@ def report(name, trades):
         max_dd = max(max_dd, peak - equity)
     print(f"{name}: trades={len(trades)} win%={100*len(wins)/len(trades) if trades else 0:.1f} totalR={sum(trades):+.2f} PF={pf:.2f} maxDD={max_dd:.2f}R")
 
-variants = [("A current", "current"), ("E BOS", "bos"), ("F bounce", "bounce"), ("G none", "none")]
-all_results = {name: [] for name, _ in variants}
+variants = [("F bounce", False, True), ("F+RSI", True, True), ("F noBE", False, False), ("F+RSI noBE", True, False)]
+all_results = {name: [] for name, _, _ in variants}
 for symbol in SYMBOLS:
     candles = get_candles(symbol)
-    for name, mode in variants:
-        trades = run_variant(symbol, candles, False, True, mode)
+    for name, use_rsi, use_be in variants:
+        trades = run_variant(symbol, candles, use_rsi, use_be, "bounce")
         report(f"{symbol} {name}", trades)
         all_results[name].extend(trades)
 print("\nCOMBINED")
-for name, _ in variants:
+for name, _, _ in variants:
     report(name, all_results[name])
 print("BACKTEST DONE: no trade placed, news/spread no dey inside")
-              
