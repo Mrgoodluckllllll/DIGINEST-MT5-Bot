@@ -24,7 +24,7 @@ def session():
         headers=HEAD,
         json={
             "broker": "mt5",
-            "login": int(os.environ["MT5_LOGIN"]),
+            "account": int(os.environ["MT5_LOGIN"]),
             "password": os.environ["MT5_PASSWORD"],
             "server": os.environ["MT5_SERVER"],
         },
@@ -219,3 +219,4 @@ if __name__ == "__main__":
         trades = run_variant(df, cfg)
         print(name, metrics(trades))
         trades.to_csv(f"strategy_b_{name}.csv", index=False)
+  
