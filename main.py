@@ -1,4 +1,4 @@
-       import os
+import os
 import json
 import sys
 import traceback
@@ -251,6 +251,12 @@ def atr_value(candles, period=14):
     for item in ranges[period:]:
         value = (value * (period - 1) + item) / period
     return value
+def efficiency_ratio(prices, period=20):
+    if len(prices) <= period:
+        return 0
+    net_move = abs(prices[-1] - prices[-1-period])
+    total_move = sum(abs(prices[i] - prices[i-1]) for i in range(len(prices)-period, len(prices)))
+    return net_move / total_move if total_move else 0
 def adx(candles, period=14):
     trs, plus_dm, minus_dm = [], [], []
     for i in range(1, len(candles)):
@@ -408,15 +414,16 @@ def run_backtest():
             trend_up = prices_1h[-1] > ema(prices_1h, 50) and prices_4h[-1] > ema(prices_4h, 50)
             trend_down = prices_1h[-1] < ema(prices_1h, 50) and prices_4h[-1] < ema(prices_4h, 50)
             atr = atr_value(candles, 14)
+            er_value = efficiency_ratio(prices, 20)
             choch_up, choch_down = choch_direction(candles, atr)
             retest_up, retest_down = retest_confirmation(candles, atr)
             structure_up = retest_up or choch_up
             structure_down = retest_down or choch_down
             distance = abs(price - ema21) / atr if atr else 99
             direction = None
-            if trend_up and price > ema21 and distance <= 1.0 and structure_up and not structure_down:
+            if trend_up and price > ema21 and distance <= 1.0 and er_value >= 0.30 and structure_up and not structure_down:
                 direction = "BUY"
-            elif trend_down and price < ema21 and distance <= 1.0 and structure_down and not structure_up:
+            elif trend_down and price < ema21 and distance <= 1.0 and er_value >= 0.30 and structure_down and not structure_up:
                 direction = "SELL"
             if not direction:
                 continue
@@ -438,7 +445,7 @@ def run_backtest():
             all_results.append(r_result)
             trades_by_day[day] = trades_by_day.get(day, 0) + 1
             last_trade_index = i
-            print("BACKTEST", symbol, candles_all[i]["datetime"], direction, "R:", r_result)
+            print("BACKTEST", symbol, candles_all[i]["datetime"], direction, "ER:", round(er_value, 2), "R:", r_result)
         wins = sum(1 for r in results if r > 0)
         losses = sum(1 for r in results if r < 0)
         total_r = sum(results)
@@ -454,7 +461,7 @@ def run_backtest():
         equity += r
         peak = max(peak, equity)
         max_dd = max(max_dd, peak - equity)
-    message = f"🧪 BACKTEST NO-ADX 180DAYS\n\nTrades: {len(all_results)}\nWins: {wins}\nLosses: {losses}\nWin rate: {win_rate:.1f}%\nTotal: {total_r:+.2f}R\nMax drawdown: {max_dd:.2f}R"
+    message = f"🧪 BACKTEST ER20 180DAYS\n\nTrades: {len(all_results)}\nWins: {wins}\nLosses: {losses}\nWin rate: {win_rate:.1f}%\nTotal: {total_r:+.2f}R\nMax drawdown: {max_dd:.2f}R"
     print(message)
     send_telegram(message)
 if MODE == "backtest":
