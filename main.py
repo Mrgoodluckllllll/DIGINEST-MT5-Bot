@@ -1,4 +1,4 @@
-import os
+   import os
 import json
 import sys
 import traceback
@@ -154,11 +154,11 @@ def daily_report():
     positions = get_positions(headers, account_id)
     lagos_today = (datetime.now(timezone.utc) + timedelta(hours=1)).date().isoformat()
     send_telegram(f"📊 DAILY REPORT - {lagos_today}\n\nClosed trades: {len(profits)}\nWins: {wins}\nLosses: {losses}\nTotal profit: {sum(profits):+.2f} USD\nStill open: {len(positions)}")
-def place_trade(symbol, direction, sl, tp):
+def place_trade(symbol, direction, sl, tp, allow_multiple=False):
     headers, account_id = tickerall_session()
     headers["Idempotency-Key"] = str(uuid.uuid4())
     positions = get_positions(headers, account_id)
-    if positions:
+    if positions and not allow_multiple:
         print(f"Skip {symbol}: trade already open", positions)
         return {"skipped": "already_open", "symbol": symbol}
     order_decimals = 2 if symbol == "XAU/USD" else 3
@@ -189,9 +189,9 @@ def news_block(symbol):
         if minutes <= 30:
             return f"{event.get('country')} {event.get('title')} in {int((event_time-now).total_seconds()/60)} mins"
     return None
-def get_candles(symbol):
+def get_candles(symbol, hours=504):
     headers, account_id = tickerall_session()
-    params = urllib.parse.urlencode({"symbol": symbol.replace("/", ""), "timeframe": "M15", "hours": 504})
+    params = urllib.parse.urlencode({"symbol": symbol.replace("/", ""), "timeframe": "M15", "hours": hours})
     req = urllib.request.Request(f"https://api.tickerall.com/v1/accounts/{account_id}/candles?{params}", headers=headers)
     with urllib.request.urlopen(req, timeout=60) as r:
         data = json.loads(r.read().decode())
@@ -309,6 +309,158 @@ def choch_direction(candles, atr, lookback=60):
         if strong_break and down_structure and recent_closes[-1] > last_high + buffer and any(c <= last_high for c in recent_closes[:-1]):
             choch_up = True
     return choch_up, choch_down
+def retest_confirmation(candles, atr):
+    if len(candles) < 40:
+        return False, False
+    tolerance = atr * 0.25
+    retest_up = False
+    retest_down = False
+    for bos_index in range(len(candles) - 9, len(candles) - 1):
+        before = candles[max(0, bos_index - 20):bos_index]
+        if len(before) < 10:
+            continue
+        swing_high = max(float(c["high"]) for c in before)
+        swing_low = min(float(c["low"]) for c in before)
+        bos_close = float(candles[bos_index]["close"])
+        after = candles[bos_index + 1:]
+        if not after:
+            continue
+        last = after[-1]
+        last_open = float(last["open"])
+        last_high = float(last["high"])
+        last_low = float(last["low"])
+        last_close = float(last["close"])
+        if bos_close > swing_high:
+            touched = last_low <= swing_high + tolerance
+            held = last_close > swing_high
+            rejection = last_close > last_open and last_close > (last_high + last_low) / 2
+            if touched and held and rejection:
+                retest_up = True
+        if bos_close < swing_low:
+            touched = last_high >= swing_low - tolerance
+            held = last_close < swing_low
+            rejection = last_close < last_open and last_close < (last_high + last_low) / 2
+            if touched and held and rejection:
+                retest_down = True
+    return retest_up, retest_down
+def simulate_trade(candles_all, start_index, direction, entry, sl, tp1, tp2):
+    risk = abs(entry - sl)
+    be_price = entry + risk if direction == "BUY" else entry - risk
+    tp1_hit = False
+    be_hit = False
+    for c in candles_all[start_index:start_index + 96]:
+        high = float(c["high"])
+        low = float(c["low"])
+        if direction == "BUY":
+            if low <= sl and not be_hit:
+                return -1.0 if not tp1_hit else 0.25
+            if be_hit and low <= entry:
+                return 0.75 if tp1_hit else 0.0
+            if high >= be_price:
+                be_hit = True
+            if high >= tp1:
+                tp1_hit = True
+            if high >= tp2:
+                return 2.0
+        else:
+            if high >= sl and not be_hit:
+                return -1.0 if not tp1_hit else 0.25
+            if be_hit and high >= entry:
+                return 0.75 if tp1_hit else 0.0
+            if low <= be_price:
+                be_hit = True
+            if low <= tp1:
+                tp1_hit = True
+            if low <= tp2:
+                return 2.0
+    return 0.75 if tp1_hit else 0.0
+def run_backtest():
+    all_results = []
+    for symbol in SYMBOLS:
+        candles_all = get_candles(symbol, hours=2160)
+        results = []
+        last_trade_index = -100
+        trades_by_day = {}
+        for i in range(250, len(candles_all) - 97):
+            if i - last_trade_index < 2:
+                continue
+            day = candles_all[i]["datetime"][:10]
+            if trades_by_day.get(day, 0) >= 2:
+                continue
+            dt = parse_time(candles_all[i]["datetime"]) + timedelta(hours=1)
+            if dt.weekday() >= 5:
+                continue
+            if symbol == "XAU/USD" and not (9 <= dt.hour < 20):
+                continue
+            if symbol != "XAU/USD" and not (8 <= dt.hour < 20):
+                continue
+            candles = candles_all[i-199:i+1]
+            history = candles_all[:i+1]
+            candles_1h = resample(history, 60)[:-1]
+            candles_4h = resample(history, 240)[:-1]
+            if len(candles_1h) < 60 or len(candles_4h) < 60:
+                continue
+            price = float(candles[-1]["close"])
+            prices = [float(c["close"]) for c in candles]
+            prices_1h = [float(c["close"]) for c in candles_1h]
+            prices_4h = [float(c["close"]) for c in candles_4h]
+            ema21 = ema(prices, 21)
+            trend_up = prices_1h[-1] > ema(prices_1h, 50) and prices_4h[-1] > ema(prices_4h, 50)
+            trend_down = prices_1h[-1] < ema(prices_1h, 50) and prices_4h[-1] < ema(prices_4h, 50)
+            atr = atr_value(candles, 14)
+            adx_value = adx(candles)
+            choch_up, choch_down = choch_direction(candles, atr)
+            retest_up, retest_down = retest_confirmation(candles, atr)
+            structure_up = retest_up or choch_up
+            structure_down = retest_down or choch_down
+            distance = abs(price - ema21) / atr if atr else 99
+            direction = None
+            if trend_up and price > ema21 and distance <= 1.0 and adx_value >= 25 and structure_up and not structure_down:
+                direction = "BUY"
+            elif trend_down and price < ema21 and distance <= 1.0 and adx_value >= 25 and structure_down and not structure_up:
+                direction = "SELL"
+            if not direction:
+                continue
+            entry = float(candles_all[i+1]["open"])
+            if direction == "BUY":
+                recent_low = min(float(c["low"]) for c in candles[-6:])
+                sl = min(entry - atr * 1.2, recent_low - atr * 0.2)
+                risk = entry - sl
+                tp1 = entry + risk * 1.5
+                tp2 = entry + risk * 2.5
+            else:
+                recent_high = max(float(c["high"]) for c in candles[-6:])
+                sl = max(entry + atr * 1.2, recent_high + atr * 0.2)
+                risk = sl - entry
+                tp1 = entry - risk * 1.5
+                tp2 = entry - risk * 2.5
+            r_result = simulate_trade(candles_all, i+1, direction, entry, sl, tp1, tp2)
+            results.append(r_result)
+            all_results.append(r_result)
+            trades_by_day[day] = trades_by_day.get(day, 0) + 1
+            last_trade_index = i
+            print("BACKTEST", symbol, candles_all[i]["datetime"], direction, "R:", r_result)
+        wins = sum(1 for r in results if r > 0)
+        losses = sum(1 for r in results if r < 0)
+        total_r = sum(results)
+        print(f"BACKTEST RESULT {symbol}: trades={len(results)} wins={wins} losses={losses} total_R={total_r:.2f}")
+    wins = sum(1 for r in all_results if r > 0)
+    losses = sum(1 for r in all_results if r < 0)
+    total_r = sum(all_results)
+    win_rate = wins / len(all_results) * 100 if all_results else 0
+    equity = 0
+    peak = 0
+    max_dd = 0
+    for r in all_results:
+        equity += r
+        peak = max(peak, equity)
+        max_dd = max(max_dd, peak - equity)
+    message = f"🧪 BACKTEST RESULT\n\nTrades: {len(all_results)}\nWins: {wins}\nLosses: {losses}\nWin rate: {win_rate:.1f}%\nTotal: {total_r:+.2f}R\nMax drawdown: {max_dd:.2f}R"
+    print(message)
+    send_telegram(message)
+if MODE == "backtest":
+    run_backtest()
+    exit()
 if MODE == "test":
     for symbol in SYMBOLS:
         get_candles(symbol)
@@ -360,17 +512,18 @@ for symbol in SYMBOLS:
     bos_up = closed_close > swing_high
     bos_down = closed_close < swing_low
     choch_up, choch_down = choch_direction(candles, atr)
-    structure_up = bos_up or choch_up
-    structure_down = bos_down or choch_down
+    retest_up, retest_down = retest_confirmation(candles, atr)
+    structure_up = retest_up or choch_up
+    structure_down = retest_down or choch_down
     distance = abs(price - ema21) / atr if atr else 99
     decimals = 2 if symbol == "XAU/USD" else 3
     fmt = lambda x: f"{x:.{decimals}f}"
-    print(symbol, fmt(price), "4H:", "UP" if trend_4h_up else "DOWN", "1H:", "UP" if trend_1h_up else "DOWN", "EMA21:", fmt(ema21), "DIST_ATR:", round(distance, 2), "ADX:", round(adx_value, 1), "RSI:", round(rsi_value, 1), "ATR:", fmt(atr), "BOS_UP:", bos_up, "BOS_DOWN:", bos_down, "CHOCH_UP:", choch_up, "CHOCH_DOWN:", choch_down)
+    print(symbol, fmt(price), "4H:", "UP" if trend_4h_up else "DOWN", "1H:", "UP" if trend_1h_up else "DOWN", "EMA21:", fmt(ema21), "DIST_ATR:", round(distance, 2), "ADX:", round(adx_value, 1), "RSI:", round(rsi_value, 1), "ATR:", fmt(atr), "BOS_UP:", bos_up, "BOS_DOWN:", bos_down, "CHOCH_UP:", choch_up, "CHOCH_DOWN:", choch_down, "RETEST_UP:", retest_up, "RETEST_DOWN:", retest_down)
     direction = None
     reasons = []
-    if trend_4h_up and trend_1h_up and price > ema21 and distance <= 1.0 and adx_value >= 25 and structure_up and not structure_down and rsi_value <= 75:
+    if trend_4h_up and trend_1h_up and price > ema21 and distance <= 1.0 and adx_value >= 25 and structure_up and not structure_down:
         direction = "BUY"
-    elif trend_4h_down and trend_1h_down and price < ema21 and distance <= 1.0 and adx_value >= 25 and structure_down and not structure_up and rsi_value >= 25:
+    elif trend_4h_down and trend_1h_down and price < ema21 and distance <= 1.0 and adx_value >= 25 and structure_down and not structure_up:
         direction = "SELL"
     else:
         if not ((trend_4h_up and trend_1h_up) or (trend_4h_down and trend_1h_down)):
@@ -378,7 +531,7 @@ for symbol in SYMBOLS:
         if adx_value < 25:
             reasons.append(f"ADX {adx_value:.1f} below 25")
         if not structure_up and not structure_down:
-            reasons.append("No BOS/CHoCH trigger")
+            reasons.append("No BOS retest/CHoCH trigger")
         if structure_up and structure_down:
             reasons.append("Structure conflict")
         if distance > 1.0:
@@ -387,10 +540,6 @@ for symbol in SYMBOLS:
             reasons.append("BUY trend but price below EMA21")
         if trend_4h_down and trend_1h_down and price >= ema21:
             reasons.append("SELL trend but price above EMA21")
-        if rsi_value > 75:
-            reasons.append(f"RSI {rsi_value:.1f} too high for BUY")
-        if rsi_value < 25:
-            reasons.append(f"RSI {rsi_value:.1f} too low for SELL")
         print(symbol, "NO TRADE:", "; ".join(reasons) if reasons else "Gate no complete")
         continue
     if direction == "BUY":
@@ -415,11 +564,12 @@ for symbol in SYMBOLS:
     if blocked_news:
         print(symbol, "BLOCK: news", blocked_news)
         continue
-    trade = place_trade(symbol, direction, sl, tp1)
-    if isinstance(trade, dict) and trade.get("skipped"):
-        print(symbol, "Trade skipped:", trade.get("skipped"))
+    trade1 = place_trade(symbol, direction, sl, tp1)
+    if isinstance(trade1, dict) and trade1.get("skipped"):
+        print(symbol, "Trade skipped:", trade1.get("skipped"))
         continue
-    structure_text = "BOS" if (bos_up or bos_down) else "CHoCH"
-    send_telegram(f"🚨 TRADE PLACED\n\nPair: {symbol}\nDirection: {direction}\nEntry: {fmt(price)}\nSL: {fmt(sl)}\nTP1: {fmt(tp1)}\nTP2: {fmt(tp2)}\n\nTrend: 4H + 1H aligned ✅\nStructure: {structure_text} ✅\nADX: {adx_value:.1f}\nRSI: {rsi_value:.1f}\nEMA21 distance: {distance:.2f} ATR\nNews: Clear ✅\nLot: 0.01")
+    trade2 = place_trade(symbol, direction, sl, tp2, allow_multiple=True)
+    print(symbol, "Partial TP trades:", trade1, trade2)
+    structure_text = "BOS + Retest" if (retest_up or retest_down) else "CHoCH"
+    send_telegram(f"🚨 TRADE PLACED\n\nPair: {symbol}\nDirection: {direction}\nEntry: {fmt(price)}\nSL: {fmt(sl)}\nTP1: {fmt(tp1)}\nTP2: {fmt(tp2)}\n\nTrend: 4H + 1H aligned ✅\nStructure: {structure_text} ✅\nADX: {adx_value:.1f}\nRSI: {rsi_value:.1f} (info only)\nEMA21 distance: {distance:.2f} ATR\nNews: Clear ✅\nLot: 0.01 x2 (Partial TP)")
     break
-   
