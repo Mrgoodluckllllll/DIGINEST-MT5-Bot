@@ -24,8 +24,8 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install packages
-        run: pip install requests tickerall
+      - name: Install requests
+        run: pip install requests
 
       - name: Run bot
         env:
