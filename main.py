@@ -3,16 +3,15 @@ import json
 import requests
 from datetime import datetime, timedelta, timezone
 
-MODE = os.getenv("MODE", "live")
-TWELVE_API_KEY = os.getenv("TWELVE_API_KEY", "")
-TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "")
-TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
+MODE = os.getenv("MODE", "trade")  # trade = live, report = backtest
+TWELVE_API_KEY = os.getenv("TICKERALL_API_KEY") or os.getenv("TWELVE_API_KEY", "")
+TELEGRAM_TOKEN = os.getenv("BOT_TOKEN") or os.getenv("TELEGRAM_TOKEN", "")
+TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID") or os.getenv("CHAT_ID", "")
 
 LIVE_SYMBOLS = ["EUR/JPY", "XAU/USD"]
 BACKTEST_SYMBOLS = ["EUR/JPY", "XAU/USD", "GBP/JPY", "USD/JPY"]
 BACKTEST_DAYS = 180
 WARMUP_DAYS = 40
-
 ADX_MIN = 22
 EMA_FAST = 21
 EMA_TREND = 50
@@ -23,6 +22,7 @@ STATE_FILE = "state.json"
 def send_telegram(message):
     print(message)
     if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
+        print("Telegram skip: token or chat id missing")
         return
     try:
         requests.post(f"https://api.telegram.org/bot{TELEGRAM_TOKEN}/sendMessage",
@@ -34,10 +34,8 @@ def parse_time(s):
     return datetime.strptime(s, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
 
 def get_candles(symbol, days=30):
-    # FIX: fetch by DATE, not bar count. Weekend gap no go spoil am.
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-    collected = {}
-    end_date = None
+    collected, end_date = {}, None
     while True:
         params = {"symbol": symbol, "interval": "15min", "outputsize": 5000,
                   "apikey": TWELVE_API_KEY, "format": "JSON", "timezone": "UTC"}
@@ -45,8 +43,7 @@ def get_candles(symbol, days=30):
             params["end_date"] = end_date
         data = requests.get("https://api.twelvedata.com/time_series", params=params, timeout=30).json()
         if "values" not in data or not data["values"]:
-            print("API error", symbol, data)
-            break
+            print("API error", symbol, data); break
         values = data["values"]
         for c in values:
             collected[c["datetime"]] = c
@@ -106,14 +103,10 @@ def resample(candles, minutes):
     buckets, order = {}, []
     for c in candles:
         dt = parse_time(c["datetime"])
-        if minutes == 60:
-            bucket_dt = dt.replace(minute=0, second=0)
-        else:
-            bucket_dt = dt.replace(hour=(dt.hour//4)*4, minute=0, second=0)
+        bucket_dt = dt.replace(minute=0, second=0) if minutes == 60 else dt.replace(hour=(dt.hour//4)*4, minute=0, second=0)
         key = bucket_dt.strftime("%Y-%m-%d %H:%M:%S")
         if key not in buckets:
-            buckets[key] = {"datetime": key, "open": c["open"], "high": c["high"],
-                            "low": c["low"], "close": c["close"]}
+            buckets[key] = {"datetime": key, "open": c["open"], "high": c["high"], "low": c["low"], "close": c["close"]}
             order.append(key)
         else:
             b = buckets[key]
@@ -123,10 +116,7 @@ def resample(candles, minutes):
     return [buckets[k] for k in order]
 
 def closed_resampled(history, minutes, current_dt):
-    if minutes == 60:
-        current_bucket = current_dt.replace(minute=0, second=0)
-    else:
-        current_bucket = current_dt.replace(hour=(current_dt.hour//4)*4, minute=0, second=0)
+    current_bucket = current_dt.replace(minute=0, second=0) if minutes == 60 else current_dt.replace(hour=(current_dt.hour//4)*4, minute=0, second=0)
     return [c for c in resample(history, minutes) if parse_time(c["datetime"]) < current_bucket]
 
 def swing_points(candles, swing=2):
@@ -188,7 +178,6 @@ def analyse(candles_all, index=None):
     if index is None:
         index = len(candles_all) - 1
     candles = candles_all[index-199:index+1]
-    # FIX: limit history, 2000 bars = 125 x 4H bars, enough for EMA50. No timeout.
     history = candles_all[max(0, index-2000):index+1]
     current_dt = parse_time(candles_all[index]["datetime"])
     candles_1h = closed_resampled(history, 60, current_dt)
@@ -230,8 +219,7 @@ def run_backtest():
               "to", candles_all[-1]["datetime"] if candles_all else "-")
         results, trades_by_day, last_trade_index = [], {}, -100
         funnel = {"checked":0,"trend":0,"ema_side":0,"distance":0,"adx":0,"structure":0,"signal":0}
-        start_index = next((i for i,c in enumerate(candles_all)
-                            if parse_time(c["datetime"]) >= backtest_start), 250)
+        start_index = next((i for i,c in enumerate(candles_all) if parse_time(c["datetime"]) >= backtest_start), 250)
         for i in range(max(250, start_index), len(candles_all)-97):
             if i - last_trade_index < 2: continue
             day = candles_all[i]["datetime"][:10]
@@ -245,8 +233,7 @@ def run_backtest():
             funnel["checked"] += 1
             if not (a["trend_up"] or a["trend_down"]): continue
             funnel["trend"] += 1
-            if not ((a["trend_up"] and a["price"] > a["ema21"]) or
-                    (a["trend_down"] and a["price"] < a["ema21"])): continue
+            if not ((a["trend_up"] and a["price"] > a["ema21"]) or (a["trend_down"] and a["price"] < a["ema21"])): continue
             funnel["ema_side"] += 1
             if a["distance"] > MAX_DISTANCE_ATR: continue
             funnel["distance"] += 1
@@ -264,8 +251,7 @@ def run_backtest():
             all_trades.append((candles_all[i]["datetime"], symbol, r_result))
             trades_by_day[day] = trades_by_day.get(day, 0) + 1
             last_trade_index = i
-            print("BACKTEST", symbol, candles_all[i]["datetime"], direction,
-                  "ADX:", round(a["adx"],1), "R:", r_result)
+            print("BACKTEST", symbol, candles_all[i]["datetime"], direction, "ADX:", round(a["adx"],1), "R:", r_result)
         for key in funnel_total: funnel_total[key] += funnel[key]
         wins = sum(1 for r in results if r > 0)
         losses = sum(1 for r in results if r < 0)
@@ -279,14 +265,11 @@ def run_backtest():
     equity = peak = max_dd = 0
     for r in all_results:
         equity += r; peak = max(peak, equity); max_dd = max(max_dd, peak-equity)
-    send_telegram(
-        f"🧪 BACKTEST RESEARCH 4PAIRS 180DAYS FIXED\n\n"
-        f"Trades: {len(all_results)}\nWins: {wins}\nLosses: {losses}\n"
-        f"Win rate: {win_rate:.1f}%\nTotal: {sum(all_results):+.2f}R\nMax drawdown: {max_dd:.2f}R\n\n"
-        f"Funnel checked: {funnel_total['checked']}\nTrend pass: {funnel_total['trend']}\n"
-        f"EMA side pass: {funnel_total['ema_side']}\nDistance pass: {funnel_total['distance']}\n"
-        f"ADX pass: {funnel_total['adx']}\nStructure pass: {funnel_total['structure']}\nSignal: {funnel_total['signal']}"
-    )
+    send_telegram(f"🧪 BACKTEST RESEARCH 4PAIRS 180DAYS FIXED\n\nTrades: {len(all_results)}\nWins: {wins}\nLosses: {losses}\n"
+                  f"Win rate: {win_rate:.1f}%\nTotal: {sum(all_results):+.2f}R\nMax drawdown: {max_dd:.2f}R\n\n"
+                  f"Funnel checked: {funnel_total['checked']}\nTrend pass: {funnel_total['trend']}\n"
+                  f"EMA side pass: {funnel_total['ema_side']}\nDistance pass: {funnel_total['distance']}\n"
+                  f"ADX pass: {funnel_total['adx']}\nStructure pass: {funnel_total['structure']}\nSignal: {funnel_total['signal']}")
 
 def load_state():
     try:
@@ -315,13 +298,11 @@ def run_live():
             print(symbol, "NO TRADE analyse failed"); continue
         reason = None
         if not (a["trend_up"] or a["trend_down"]): reason = "trend no align"
-        elif not ((a["trend_up"] and a["price"] > a["ema21"]) or
-                  (a["trend_down"] and a["price"] < a["ema21"])): reason = "EMA21 side"
+        elif not ((a["trend_up"] and a["price"] > a["ema21"]) or (a["trend_down"] and a["price"] < a["ema21"])): reason = "EMA21 side"
         elif a["distance"] > MAX_DISTANCE_ATR: reason = f"distance {a['distance']:.2f} ATR"
         elif a["adx"] < ADX_MIN: reason = f"ADX {a['adx']:.1f}"
         elif not ((a["trend_up"] and a["structure_up"] and not a["structure_down"]) or
-                  (a["trend_down"] and a["structure_down"] and not a["structure_up"])):
-            reason = "no structure trigger"
+                  (a["trend_down"] and a["structure_down"] and not a["structure_up"])): reason = "no structure trigger"
         if reason:
             print(symbol, "NO TRADE", reason); continue
         candle_time = candles_all[-1]["datetime"]
@@ -339,4 +320,4 @@ def run_live():
         save_state(state)
 
 if __name__ == "__main__":
-    run_backtest() if MODE == "backtest" else run_live()
+    run_backtest() if MODE in ("report", "backtest") else run_live()
