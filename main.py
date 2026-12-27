@@ -287,16 +287,16 @@ def adx(candles, period=14):
     for dx in dx_values[period:]:
         value = (value * (period - 1) + dx) / period
     return value
-def choch_direction(candles, atr, lookback=60):
+def choch_direction(candles, atr, lookback=60, swing=2):
     use = candles[-lookback:]
     swing_highs = []
     swing_lows = []
-    for i in range(2, len(use) - 2):
+    for i in range(swing, len(use) - swing):
         high = float(use[i]["high"])
         low = float(use[i]["low"])
-        if high > float(use[i-1]["high"]) and high > float(use[i-2]["high"]) and high > float(use[i+1]["high"]) and high > float(use[i+2]["high"]):
+        if all(high > float(use[i-j]["high"]) and high > float(use[i+j]["high"]) for j in range(1, swing+1)):
             swing_highs.append((i, high))
-        if low < float(use[i-1]["low"]) and low < float(use[i-2]["low"]) and low < float(use[i+1]["low"]) and low < float(use[i+2]["low"]):
+        if all(low < float(use[i-j]["low"]) and low < float(use[i+j]["low"]) for j in range(1, swing+1)):
             swing_lows.append((i, low))
     choch_up = False
     choch_down = False
@@ -410,20 +410,24 @@ def run_backtest():
             prices = [float(c["close"]) for c in candles]
             prices_1h = [float(c["close"]) for c in candles_1h]
             prices_4h = [float(c["close"]) for c in candles_4h]
-            ema21 = ema(prices, 21)
-            trend_up = prices_1h[-1] > ema(prices_1h, 50) and prices_4h[-1] > ema(prices_4h, 50)
-            trend_down = prices_1h[-1] < ema(prices_1h, 50) and prices_4h[-1] < ema(prices_4h, 50)
+            ema13 = ema(prices, 13)
+            ema34_1h = ema(prices_1h, 34)
+            ema34_1h_old = ema(prices_1h[:-3], 34)
+            ema34_4h = ema(prices_4h, 34)
+            ema34_4h_old = ema(prices_4h[:-3], 34)
+            trend_up = prices_1h[-1] > ema34_1h and ema34_1h > ema34_1h_old and prices_4h[-1] > ema34_4h and ema34_4h > ema34_4h_old
+            trend_down = prices_1h[-1] < ema34_1h and ema34_1h < ema34_1h_old and prices_4h[-1] < ema34_4h and ema34_4h < ema34_4h_old
             atr = atr_value(candles, 14)
             er_value = efficiency_ratio(prices, 20)
-            choch_up, choch_down = choch_direction(candles, atr)
+            choch_up, choch_down = choch_direction(candles, atr, swing=1)
             retest_up, retest_down = retest_confirmation(candles, atr)
             structure_up = retest_up or choch_up
             structure_down = retest_down or choch_down
-            distance = abs(price - ema21) / atr if atr else 99
+            distance = abs(price - ema13) / atr if atr else 99
             direction = None
-            if trend_up and price > ema21 and distance <= 1.0 and er_value >= 0.30 and structure_up and not structure_down:
+            if trend_up and price > ema13 and distance <= 1.2 and er_value >= 0.25 and structure_up and not structure_down:
                 direction = "BUY"
-            elif trend_down and price < ema21 and distance <= 1.0 and er_value >= 0.30 and structure_down and not structure_up:
+            elif trend_down and price < ema13 and distance <= 1.2 and er_value >= 0.25 and structure_down and not structure_up:
                 direction = "SELL"
             if not direction:
                 continue
@@ -461,7 +465,7 @@ def run_backtest():
         equity += r
         peak = max(peak, equity)
         max_dd = max(max_dd, peak - equity)
-    message = f"🧪 BACKTEST ER20 180DAYS\n\nTrades: {len(all_results)}\nWins: {wins}\nLosses: {losses}\nWin rate: {win_rate:.1f}%\nTotal: {total_r:+.2f}R\nMax drawdown: {max_dd:.2f}R"
+    message = f"🧪 BACKTEST FAST-V2 180DAYS\n\nTrades: {len(all_results)}\nWins: {wins}\nLosses: {losses}\nWin rate: {win_rate:.1f}%\nTotal: {total_r:+.2f}R\nMax drawdown: {max_dd:.2f}R"
     print(message)
     send_telegram(message)
 if MODE == "backtest":
