@@ -23,7 +23,8 @@ def session():
         f"{BASE}/sessions",
         headers=HEAD,
         json={
-            "login": os.environ["MT5_LOGIN"],
+            "broker": "mt5",
+            "login": int(os.environ["MT5_LOGIN"]),
             "password": os.environ["MT5_PASSWORD"],
             "server": os.environ["MT5_SERVER"],
         },
