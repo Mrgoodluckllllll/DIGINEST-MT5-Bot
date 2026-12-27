@@ -377,7 +377,7 @@ def simulate_trade(candles_all, start_index, direction, entry, sl, tp1, tp2):
 def run_backtest():
     all_results = []
     for symbol in SYMBOLS:
-        candles_all = get_candles(symbol, hours=2160)
+        candles_all = get_candles(symbol, hours=4320)
         results = []
         last_trade_index = -100
         trades_by_day = {}
@@ -455,7 +455,7 @@ def run_backtest():
         equity += r
         peak = max(peak, equity)
         max_dd = max(max_dd, peak - equity)
-    message = f"🧪 BACKTEST RESULT ADX22\n\nTrades: {len(all_results)}\nWins: {wins}\nLosses: {losses}\nWin rate: {win_rate:.1f}%\nTotal: {total_r:+.2f}R\nMax drawdown: {max_dd:.2f}R"
+    message = f"🧪 BACKTEST ADX22 180DAYS\n\nTrades: {len(all_results)}\nWins: {wins}\nLosses: {losses}\nWin rate: {win_rate:.1f}%\nTotal: {total_r:+.2f}R\nMax drawdown: {max_dd:.2f}R"
     print(message)
     send_telegram(message)
 if MODE == "backtest":
