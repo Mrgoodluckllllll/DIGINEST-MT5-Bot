@@ -1,4 +1,4 @@
-import os
+       import os
 import json
 import sys
 import traceback
@@ -408,16 +408,15 @@ def run_backtest():
             trend_up = prices_1h[-1] > ema(prices_1h, 50) and prices_4h[-1] > ema(prices_4h, 50)
             trend_down = prices_1h[-1] < ema(prices_1h, 50) and prices_4h[-1] < ema(prices_4h, 50)
             atr = atr_value(candles, 14)
-            adx_value = adx(candles)
             choch_up, choch_down = choch_direction(candles, atr)
             retest_up, retest_down = retest_confirmation(candles, atr)
             structure_up = retest_up or choch_up
             structure_down = retest_down or choch_down
             distance = abs(price - ema21) / atr if atr else 99
             direction = None
-            if trend_up and price > ema21 and distance <= 1.0 and adx_value >= 22 and structure_up and not structure_down:
+            if trend_up and price > ema21 and distance <= 1.0 and structure_up and not structure_down:
                 direction = "BUY"
-            elif trend_down and price < ema21 and distance <= 1.0 and adx_value >= 22 and structure_down and not structure_up:
+            elif trend_down and price < ema21 and distance <= 1.0 and structure_down and not structure_up:
                 direction = "SELL"
             if not direction:
                 continue
@@ -455,7 +454,7 @@ def run_backtest():
         equity += r
         peak = max(peak, equity)
         max_dd = max(max_dd, peak - equity)
-    message = f"🧪 BACKTEST ADX22 180DAYS\n\nTrades: {len(all_results)}\nWins: {wins}\nLosses: {losses}\nWin rate: {win_rate:.1f}%\nTotal: {total_r:+.2f}R\nMax drawdown: {max_dd:.2f}R"
+    message = f"🧪 BACKTEST NO-ADX 180DAYS\n\nTrades: {len(all_results)}\nWins: {wins}\nLosses: {losses}\nWin rate: {win_rate:.1f}%\nTotal: {total_r:+.2f}R\nMax drawdown: {max_dd:.2f}R"
     print(message)
     send_telegram(message)
 if MODE == "backtest":
