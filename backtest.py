@@ -159,13 +159,29 @@ def retest_confirmation(candles, atr):
             down = True
     return up, down
 
+def bos_direction(candles):
+    before = candles[-21:-1]
+    last, prev = candles[-1], candles[-2]
+    swing_high = max(c["high"] for c in before)
+    swing_low = min(c["low"] for c in before)
+    up = last["close"] > swing_high and prev["close"] <= swing_high
+    down = last["close"] < swing_low and prev["close"] >= swing_low
+    return up, down
+
+def bounce_direction(candles, ema, atr):
+    last = candles[-1]
+    mid = (last["high"] + last["low"]) / 2
+    up = last["low"] <= ema + atr * 0.25 and last["close"] > ema and last["close"] > last["open"] and last["close"] > mid
+    down = last["high"] >= ema - atr * 0.25 and last["close"] < ema and last["close"] < last["open"] and last["close"] < mid
+    return up, down
+
 def session_open(symbol, dt):
     lagos = dt + timedelta(hours=1)
     if lagos.weekday() >= 5:
         return False
     return 9 <= lagos.hour < 20 if symbol == "XAU/USD" else 8 <= lagos.hour < 20
 
-def run_variant(symbol, candles, use_rsi, use_be):
+def run_variant(symbol, candles, use_rsi, use_be, mode="current"):
     prices = [c["close"] for c in candles]
     ema21 = ema_series(prices, 21)
     rsi = rsi_series(prices)
@@ -236,9 +252,16 @@ def run_variant(symbol, candles, use_rsi, use_be):
         if adx(window) < 22:
             continue
         funnel["adx"] += 1
-        choch_up, choch_down = choch_direction(window, atr)
-        retest_up, retest_down = retest_confirmation(window, atr)
-        structure_up, structure_down = retest_up or choch_up, retest_down or choch_down
+        if mode == "bos":
+            structure_up, structure_down = bos_direction(window)
+        elif mode == "bounce":
+            structure_up, structure_down = bounce_direction(window, ema21[i], atr)
+        elif mode == "none":
+            structure_up, structure_down = trend_up, trend_down
+        else:
+            choch_up, choch_down = choch_direction(window, atr)
+            retest_up, retest_down = retest_confirmation(window, atr)
+            structure_up, structure_down = retest_up or choch_up, retest_down or choch_down
         direction = None
         if trend_up and structure_up and not structure_down:
             direction = "BUY"
@@ -271,7 +294,7 @@ def run_variant(symbol, candles, use_rsi, use_be):
             funnel["blocked"] += 1
             continue
         position = {"direction": direction, "entry": entry, "sl": sl, "tp1": tp1, "tp2": tp2, "risk": risk, "entry_i": i + 1, "banked": 0, "remaining": 1.0, "tp1_done": False}
-    print(symbol, "FUNNEL", funnel)
+    print(symbol, mode, "FUNNEL", funnel)
     return trades
 
 def report(name, trades):
@@ -285,15 +308,16 @@ def report(name, trades):
         max_dd = max(max_dd, peak - equity)
     print(f"{name}: trades={len(trades)} win%={100*len(wins)/len(trades) if trades else 0:.1f} totalR={sum(trades):+.2f} PF={pf:.2f} maxDD={max_dd:.2f}R")
 
-variants = [("A current", False, True), ("B +RSI", True, True), ("C noBE", False, False), ("D +RSI noBE", True, False)]
-all_results = {name: [] for name, _, _ in variants}
+variants = [("A current", "current"), ("E BOS", "bos"), ("F bounce", "bounce"), ("G none", "none")]
+all_results = {name: [] for name, _ in variants}
 for symbol in SYMBOLS:
     candles = get_candles(symbol)
-    for name, use_rsi, use_be in variants:
-        trades = run_variant(symbol, candles, use_rsi, use_be)
+    for name, mode in variants:
+        trades = run_variant(symbol, candles, False, True, mode)
         report(f"{symbol} {name}", trades)
         all_results[name].extend(trades)
 print("\nCOMBINED")
-for name, _, _ in variants:
+for name, _ in variants:
     report(name, all_results[name])
 print("BACKTEST DONE: no trade placed, news/spread no dey inside")
+              
