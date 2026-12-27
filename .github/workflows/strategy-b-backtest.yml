@@ -26,4 +26,3 @@ jobs:
           name: strategy-b-results
           path: strategy_b_*.csv
           if-no-files-found: ignore
- 
