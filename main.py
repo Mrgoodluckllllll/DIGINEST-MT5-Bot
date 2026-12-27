@@ -410,7 +410,7 @@ def run_backtest():
             prices = [float(c["close"]) for c in candles]
             prices_1h = [float(c["close"]) for c in candles_1h]
             prices_4h = [float(c["close"]) for c in candles_4h]
-            ema13 = ema(prices, 13)
+            ema21 = ema(prices, 21)
             ema34_1h = ema(prices_1h, 34)
             ema34_1h_old = ema(prices_1h[:-3], 34)
             ema34_4h = ema(prices_4h, 34)
@@ -419,15 +419,15 @@ def run_backtest():
             trend_down = prices_1h[-1] < ema34_1h and ema34_1h < ema34_1h_old and prices_4h[-1] < ema34_4h and ema34_4h < ema34_4h_old
             atr = atr_value(candles, 14)
             er_value = efficiency_ratio(prices, 20)
-            choch_up, choch_down = choch_direction(candles, atr, swing=1)
+            choch_up, choch_down = choch_direction(candles, atr, swing=2)
             retest_up, retest_down = retest_confirmation(candles, atr)
             structure_up = retest_up or choch_up
             structure_down = retest_down or choch_down
-            distance = abs(price - ema13) / atr if atr else 99
+            distance = abs(price - ema21) / atr if atr else 99
             direction = None
-            if trend_up and price > ema13 and distance <= 1.2 and er_value >= 0.25 and structure_up and not structure_down:
+            if trend_up and price > ema21 and distance <= 1.0 and er_value >= 0.25 and structure_up and not structure_down:
                 direction = "BUY"
-            elif trend_down and price < ema13 and distance <= 1.2 and er_value >= 0.25 and structure_down and not structure_up:
+            elif trend_down and price < ema21 and distance <= 1.0 and er_value >= 0.25 and structure_down and not structure_up:
                 direction = "SELL"
             if not direction:
                 continue
@@ -465,7 +465,7 @@ def run_backtest():
         equity += r
         peak = max(peak, equity)
         max_dd = max(max_dd, peak - equity)
-    message = f"🧪 BACKTEST FAST-V2 180DAYS\n\nTrades: {len(all_results)}\nWins: {wins}\nLosses: {losses}\nWin rate: {win_rate:.1f}%\nTotal: {total_r:+.2f}R\nMax drawdown: {max_dd:.2f}R"
+    message = f"🧪 BACKTEST V3 180DAYS\n\nTrades: {len(all_results)}\nWins: {wins}\nLosses: {losses}\nWin rate: {win_rate:.1f}%\nTotal: {total_r:+.2f}R\nMax drawdown: {max_dd:.2f}R"
     print(message)
     send_telegram(message)
 if MODE == "backtest":
@@ -583,3 +583,4 @@ for symbol in SYMBOLS:
     structure_text = "BOS + Retest" if (retest_up or retest_down) else "CHoCH"
     send_telegram(f"🚨 TRADE PLACED\n\nPair: {symbol}\nDirection: {direction}\nEntry: {fmt(price)}\nSL: {fmt(sl)}\nTP1: {fmt(tp1)}\nTP2: {fmt(tp2)}\n\nTrend: 4H + 1H aligned ✅\nStructure: {structure_text} ✅\nADX: {adx_value:.1f}\nRSI: {rsi_value:.1f} (info only)\nEMA21 distance: {distance:.2f} ATR\nNews: Clear ✅\nLot: 0.01 x2 (Partial TP)")
     break
+ 
