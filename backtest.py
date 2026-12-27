@@ -181,7 +181,7 @@ def session_open(symbol, dt):
         return False
     return 9 <= lagos.hour < 20 if symbol == "XAU/USD" else 8 <= lagos.hour < 20
 
-def run_variant(symbol, candles, use_rsi, use_be, mode="current"):
+def run_variant(symbol, candles, use_rsi, use_be, mode="current", adx_min=22):
     prices = [c["close"] for c in candles]
     ema21 = ema_series(prices, 21)
     rsi = rsi_series(prices)
@@ -249,7 +249,7 @@ def run_variant(symbol, candles, use_rsi, use_be, mode="current"):
             continue
         funnel["rsi"] += 1
         window = candles[i-199:i+1]
-        if adx(window) < 22:
+        if adx(window) < adx_min:
             continue
         funnel["adx"] += 1
         if mode == "bos":
@@ -294,7 +294,7 @@ def run_variant(symbol, candles, use_rsi, use_be, mode="current"):
             funnel["blocked"] += 1
             continue
         position = {"direction": direction, "entry": entry, "sl": sl, "tp1": tp1, "tp2": tp2, "risk": risk, "entry_i": i + 1, "banked": 0, "remaining": 1.0, "tp1_done": False}
-    print(symbol, mode, "FUNNEL", funnel)
+    print(symbol, mode, "adx_min", adx_min, "FUNNEL", funnel)
     return trades
 
 def report(name, trades):
@@ -308,15 +308,15 @@ def report(name, trades):
         max_dd = max(max_dd, peak - equity)
     print(f"{name}: trades={len(trades)} win%={100*len(wins)/len(trades) if trades else 0:.1f} totalR={sum(trades):+.2f} PF={pf:.2f} maxDD={max_dd:.2f}R")
 
-variants = [("F bounce", False, True), ("F+RSI", True, True), ("F noBE", False, False), ("F+RSI noBE", True, False)]
-all_results = {name: [] for name, _, _ in variants}
+variants = [("ADX18", 18), ("ADX22", 22), ("ADX25", 25), ("ADX28", 28)]
+all_results = {name: [] for name, _ in variants}
 for symbol in SYMBOLS:
     candles = get_candles(symbol)
-    for name, use_rsi, use_be in variants:
-        trades = run_variant(symbol, candles, use_rsi, use_be, "bounce")
+    for name, adx_min in variants:
+        trades = run_variant(symbol, candles, False, True, "bounce", adx_min)
         report(f"{symbol} {name}", trades)
         all_results[name].extend(trades)
 print("\nCOMBINED")
-for name, _, _ in variants:
+for name, _ in variants:
     report(name, all_results[name])
 print("BACKTEST DONE: no trade placed, news/spread no dey inside")
