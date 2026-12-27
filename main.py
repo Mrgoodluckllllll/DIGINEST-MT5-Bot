@@ -415,9 +415,9 @@ def run_backtest():
             structure_down = retest_down or choch_down
             distance = abs(price - ema21) / atr if atr else 99
             direction = None
-            if trend_up and price > ema21 and distance <= 1.0 and adx_value >= 25 and structure_up and not structure_down:
+            if trend_up and price > ema21 and distance <= 1.0 and adx_value >= 20 and structure_up and not structure_down:
                 direction = "BUY"
-            elif trend_down and price < ema21 and distance <= 1.0 and adx_value >= 25 and structure_down and not structure_up:
+            elif trend_down and price < ema21 and distance <= 1.0 and adx_value >= 20 and structure_down and not structure_up:
                 direction = "SELL"
             if not direction:
                 continue
@@ -455,7 +455,7 @@ def run_backtest():
         equity += r
         peak = max(peak, equity)
         max_dd = max(max_dd, peak - equity)
-    message = f"🧪 BACKTEST RESULT\n\nTrades: {len(all_results)}\nWins: {wins}\nLosses: {losses}\nWin rate: {win_rate:.1f}%\nTotal: {total_r:+.2f}R\nMax drawdown: {max_dd:.2f}R"
+    message = f"🧪 BACKTEST RESULT ADX20\n\nTrades: {len(all_results)}\nWins: {wins}\nLosses: {losses}\nWin rate: {win_rate:.1f}%\nTotal: {total_r:+.2f}R\nMax drawdown: {max_dd:.2f}R"
     print(message)
     send_telegram(message)
 if MODE == "backtest":
@@ -521,15 +521,15 @@ for symbol in SYMBOLS:
     print(symbol, fmt(price), "4H:", "UP" if trend_4h_up else "DOWN", "1H:", "UP" if trend_1h_up else "DOWN", "EMA21:", fmt(ema21), "DIST_ATR:", round(distance, 2), "ADX:", round(adx_value, 1), "RSI:", round(rsi_value, 1), "ATR:", fmt(atr), "BOS_UP:", bos_up, "BOS_DOWN:", bos_down, "CHOCH_UP:", choch_up, "CHOCH_DOWN:", choch_down, "RETEST_UP:", retest_up, "RETEST_DOWN:", retest_down)
     direction = None
     reasons = []
-    if trend_4h_up and trend_1h_up and price > ema21 and distance <= 1.0 and adx_value >= 25 and structure_up and not structure_down:
+    if trend_4h_up and trend_1h_up and price > ema21 and distance <= 1.0 and adx_value >= 20 and structure_up and not structure_down:
         direction = "BUY"
-    elif trend_4h_down and trend_1h_down and price < ema21 and distance <= 1.0 and adx_value >= 25 and structure_down and not structure_up:
+    elif trend_4h_down and trend_1h_down and price < ema21 and distance <= 1.0 and adx_value >= 20 and structure_down and not structure_up:
         direction = "SELL"
     else:
         if not ((trend_4h_up and trend_1h_up) or (trend_4h_down and trend_1h_down)):
             reasons.append("4H/1H trend no align")
-        if adx_value < 25:
-            reasons.append(f"ADX {adx_value:.1f} below 25")
+        if adx_value < 20:
+            reasons.append(f"ADX {adx_value:.1f} below 20")
         if not structure_up and not structure_down:
             reasons.append("No BOS retest/CHoCH trigger")
         if structure_up and structure_down:
