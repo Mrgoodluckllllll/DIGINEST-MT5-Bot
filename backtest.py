@@ -177,6 +177,7 @@ def run_variant(symbol, candles, use_rsi, use_be):
     times_1h = [c["dt"] for c in candles_1h]
     times_4h = [c["dt"] for c in candles_4h]
     trades, position, last_exit = [], None, -999
+    funnel = {"session": 0, "trend": 0, "ema": 0, "rsi": 0, "adx": 0, "structure": 0, "blocked": 0}
     for i in range(200, len(candles) - 1):
         c = candles[i]
         if position:
@@ -208,12 +209,16 @@ def run_variant(symbol, candles, use_rsi, use_be):
             continue
         if i - last_exit < 2 or not session_open(symbol, c["dt"]):
             continue
+        funnel["session"] += 1
         idx_1h = bisect_right(times_1h, c["dt"] - timedelta(hours=1)) - 1
         idx_4h = bisect_right(times_4h, c["dt"] - timedelta(hours=4)) - 1
         if idx_1h < 50 or idx_4h < 50 or not ema21[i] or not atrs[i] or rsi[i] is None:
             continue
         trend_up = closes_1h[idx_1h] > ema_1h[idx_1h] and closes_4h[idx_4h] > ema_4h[idx_4h]
         trend_down = closes_1h[idx_1h] < ema_1h[idx_1h] and closes_4h[idx_4h] < ema_4h[idx_4h]
+        if not trend_up and not trend_down:
+            continue
+        funnel["trend"] += 1
         price, atr = prices[i], atrs[i]
         if abs(price - ema21[i]) / atr > 1.0:
             continue
@@ -221,15 +226,16 @@ def run_variant(symbol, candles, use_rsi, use_be):
             continue
         if trend_down and price >= ema21[i]:
             continue
-        if not trend_up and not trend_down:
-            continue
+        funnel["ema"] += 1
         if use_rsi and trend_up and not (50 <= rsi[i] <= 68):
             continue
         if use_rsi and trend_down and not (32 <= rsi[i] <= 50):
             continue
+        funnel["rsi"] += 1
         window = candles[i-199:i+1]
         if adx(window) < 22:
             continue
+        funnel["adx"] += 1
         choch_up, choch_down = choch_direction(window, atr)
         retest_up, retest_down = retest_confirmation(window, atr)
         structure_up, structure_down = retest_up or choch_up, retest_down or choch_down
@@ -240,8 +246,10 @@ def run_variant(symbol, candles, use_rsi, use_be):
             direction = "SELL"
         else:
             continue
+        funnel["structure"] += 1
         entry = candles[i+1]["open"]
         if abs(entry - price) > atr * 0.35:
+            funnel["blocked"] += 1
             continue
         swing_high = max(x["high"] for x in window[-21:-1])
         swing_low = min(x["low"] for x in window[-21:-1])
@@ -250,16 +258,20 @@ def run_variant(symbol, candles, use_rsi, use_be):
             risk = entry - sl
             tp1, tp2 = entry + risk * 1.5, entry + risk * 2.5
             if entry < swing_high < tp1:
+                funnel["blocked"] += 1
                 continue
         else:
             sl = max(entry + atr * 1.2, max(x["high"] for x in window[-6:]) + atr * 0.2)
             risk = sl - entry
             tp1, tp2 = entry - risk * 1.5, entry - risk * 2.5
             if tp1 < swing_low < entry:
+                funnel["blocked"] += 1
                 continue
         if risk > atr * 2.0 or risk <= 0:
+            funnel["blocked"] += 1
             continue
         position = {"direction": direction, "entry": entry, "sl": sl, "tp1": tp1, "tp2": tp2, "risk": risk, "entry_i": i + 1, "banked": 0, "remaining": 1.0, "tp1_done": False}
+    print(symbol, "FUNNEL", funnel)
     return trades
 
 def report(name, trades):
