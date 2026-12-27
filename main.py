@@ -13,7 +13,7 @@ MT5_PASSWORD = os.environ["MT5_PASSWORD"].strip()
 MT5_SERVER = os.environ["MT5_SERVER"].strip()
 CHAT_ID = "8896025838"
 MODE = os.environ.get("MODE", "trade").strip().lower()
-SYMBOLS = ["EUR/JPY", "XAU/USD"]
+SYMBOLS = ["XAU/USD"]
 def send_telegram(message):
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
     data = urllib.parse.urlencode({"chat_id": CHAT_ID, "text": message}).encode()
@@ -253,12 +253,6 @@ def atr_value(candles, period=14):
     for item in ranges[period:]:
         value = (value * (period - 1) + item) / period
     return value
-def efficiency_ratio(prices, period=20):
-    if len(prices) <= period:
-        return 0
-    net_move = abs(prices[-1] - prices[-1-period])
-    total_move = sum(abs(prices[i] - prices[i-1]) for i in range(len(prices)-period, len(prices)))
-    return net_move / total_move if total_move else 0
 def adx(candles, period=14):
     trs, plus_dm, minus_dm = [], [], []
     for i in range(1, len(candles)):
@@ -289,68 +283,16 @@ def adx(candles, period=14):
     for dx in dx_values[period:]:
         value = (value * (period - 1) + dx) / period
     return value
-def choch_direction(candles, atr, lookback=60, swing=2):
-    use = candles[-lookback:]
-    swing_highs = []
-    swing_lows = []
-    for i in range(swing, len(use) - swing):
-        high = float(use[i]["high"])
-        low = float(use[i]["low"])
-        if all(high > float(use[i-j]["high"]) and high > float(use[i+j]["high"]) for j in range(1, swing+1)):
-            swing_highs.append((i, high))
-        if all(low < float(use[i-j]["low"]) and low < float(use[i+j]["low"]) for j in range(1, swing+1)):
-            swing_lows.append((i, low))
-    choch_up = False
-    choch_down = False
-    if len(swing_highs) >= 2 and len(swing_lows) >= 2:
-        last_high, prev_high = swing_highs[-1][1], swing_highs[-2][1]
-        last_low, prev_low = swing_lows[-1][1], swing_lows[-2][1]
-        recent = use[-4:]
-        recent_closes = [float(c["close"]) for c in recent]
-        break_body = abs(float(recent[-1]["close"]) - float(recent[-1]["open"]))
-        strong_break = break_body >= atr * 0.5
-        buffer = atr * 0.05
-        up_structure = last_high > prev_high and last_low > prev_low
-        down_structure = last_high < prev_high and last_low < prev_low
-        if strong_break and up_structure and recent_closes[-1] < last_low - buffer and any(c >= last_low for c in recent_closes[:-1]):
-            choch_down = True
-        if strong_break and down_structure and recent_closes[-1] > last_high + buffer and any(c <= last_high for c in recent_closes[:-1]):
-            choch_up = True
-    return choch_up, choch_down
-def retest_confirmation(candles, atr):
-    if len(candles) < 40:
-        return False, False
-    tolerance = atr * 0.25
-    retest_up = False
-    retest_down = False
-    for bos_index in range(len(candles) - 9, len(candles) - 1):
-        before = candles[max(0, bos_index - 20):bos_index]
-        if len(before) < 10:
-            continue
-        swing_high = max(float(c["high"]) for c in before)
-        swing_low = min(float(c["low"]) for c in before)
-        bos_close = float(candles[bos_index]["close"])
-        after = candles[bos_index + 1:]
-        if not after:
-            continue
-        last = after[-1]
-        last_open = float(last["open"])
-        last_high = float(last["high"])
-        last_low = float(last["low"])
-        last_close = float(last["close"])
-        if bos_close > swing_high:
-            touched = last_low <= swing_high + tolerance
-            held = last_close > swing_high
-            rejection = last_close > last_open and last_close > (last_high + last_low) / 2
-            if touched and held and rejection:
-                retest_up = True
-        if bos_close < swing_low:
-            touched = last_high >= swing_low - tolerance
-            held = last_close < swing_low
-            rejection = last_close < last_open and last_close < (last_high + last_low) / 2
-            if touched and held and rejection:
-                retest_down = True
-    return retest_up, retest_down
+def bounce_direction(candles, ema_value, atr):
+    last = candles[-1]
+    last_open = float(last["open"])
+    last_high = float(last["high"])
+    last_low = float(last["low"])
+    last_close = float(last["close"])
+    mid = (last_high + last_low) / 2
+    bounce_up = last_low <= ema_value + atr * 0.25 and last_close > ema_value and last_close > last_open and last_close > mid
+    bounce_down = last_high >= ema_value - atr * 0.25 and last_close < ema_value and last_close < last_open and last_close < mid
+    return bounce_up, bounce_down
 if MODE == "test":
     for symbol in SYMBOLS:
         get_candles(symbol)
@@ -399,40 +341,35 @@ for symbol in SYMBOLS:
     adx_value = adx(candles)
     swing_high = max(float(c["high"]) for c in candles[-21:-1])
     swing_low = min(float(c["low"]) for c in candles[-21:-1])
-    bos_up = closed_close > swing_high
-    bos_down = closed_close < swing_low
-    choch_up, choch_down = choch_direction(candles, atr)
-    retest_up, retest_down = retest_confirmation(candles, atr)
-    structure_up = retest_up or choch_up
-    structure_down = retest_down or choch_down
-    distance = abs(price - ema21) / atr if atr else 99
+    bounce_up, bounce_down = bounce_direction(candles, ema21, atr)
+    distance = abs(closed_close - ema21) / atr if atr else 99
     decimals = 2 if symbol == "XAU/USD" else 3
     fmt = lambda x: f"{x:.{decimals}f}"
-    print(symbol, fmt(price), "4H:", "UP" if trend_4h_up else "DOWN", "1H:", "UP" if trend_1h_up else "DOWN", "EMA21:", fmt(ema21), "DIST_ATR:", round(distance, 2), "ADX:", round(adx_value, 1), "RSI:", round(rsi_value, 1), "ATR:", fmt(atr), "BOS_UP:", bos_up, "BOS_DOWN:", bos_down, "CHOCH_UP:", choch_up, "CHOCH_DOWN:", choch_down, "RETEST_UP:", retest_up, "RETEST_DOWN:", retest_down)
+    print(symbol, fmt(price), "CLOSED:", fmt(closed_close), "4H:", "UP" if trend_4h_up else "DOWN", "1H:", "UP" if trend_1h_up else "DOWN", "EMA21:", fmt(ema21), "DIST_ATR:", round(distance, 2), "ADX:", round(adx_value, 1), "RSI:", round(rsi_value, 1), "ATR:", fmt(atr), "BOUNCE_UP:", bounce_up, "BOUNCE_DOWN:", bounce_down)
     if abs(price - closed_close) > atr * 0.35:
         print(symbol, "BLOCK: price don move from closed candle", round(abs(price - closed_close) / atr, 2), "ATR")
         continue
     direction = None
     reasons = []
-    if trend_4h_up and trend_1h_up and price > ema21 and distance <= 1.0 and adx_value >= 22 and structure_up and not structure_down:
+    if trend_4h_up and trend_1h_up and closed_close > ema21 and distance <= 1.0 and adx_value >= 28 and bounce_up and not bounce_down:
         direction = "BUY"
-    elif trend_4h_down and trend_1h_down and price < ema21 and distance <= 1.0 and adx_value >= 22 and structure_down and not structure_up:
+    elif trend_4h_down and trend_1h_down and closed_close < ema21 and distance <= 1.0 and adx_value >= 28 and bounce_down and not bounce_up:
         direction = "SELL"
     else:
         if not ((trend_4h_up and trend_1h_up) or (trend_4h_down and trend_1h_down)):
             reasons.append("4H/1H trend no align")
-        if adx_value < 22:
-            reasons.append(f"ADX {adx_value:.1f} below 22")
-        if not structure_up and not structure_down:
-            reasons.append("No BOS retest/CHoCH trigger")
-        if structure_up and structure_down:
-            reasons.append("Structure conflict")
+        if adx_value < 28:
+            reasons.append(f"ADX {adx_value:.1f} below 28")
+        if not bounce_up and not bounce_down:
+            reasons.append("No EMA21 bounce trigger")
+        if bounce_up and bounce_down:
+            reasons.append("Bounce conflict")
         if distance > 1.0:
             reasons.append(f"Price chase EMA21 distance {distance:.2f} ATR")
-        if trend_4h_up and trend_1h_up and price <= ema21:
-            reasons.append("BUY trend but price below EMA21")
-        if trend_4h_down and trend_1h_down and price >= ema21:
-            reasons.append("SELL trend but price above EMA21")
+        if trend_4h_up and trend_1h_up and closed_close <= ema21:
+            reasons.append("BUY trend but closed price below EMA21")
+        if trend_4h_down and trend_1h_down and closed_close >= ema21:
+            reasons.append("SELL trend but closed price above EMA21")
         print(symbol, "NO TRADE:", "; ".join(reasons) if reasons else "Gate no complete")
         continue
     if direction == "BUY":
@@ -466,7 +403,6 @@ for symbol in SYMBOLS:
         continue
     trade2 = place_trade(symbol, direction, sl, tp2, allow_multiple=True)
     print(symbol, "Partial TP trades:", trade1, trade2)
-    structure_text = "BOS + Retest" if (retest_up or retest_down) else "CHoCH"
-    send_telegram(f"🚨 TRADE PLACED\n\nPair: {symbol}\nDirection: {direction}\nEntry: {fmt(price)}\nSL: {fmt(sl)}\nTP1: {fmt(tp1)}\nTP2: {fmt(tp2)}\n\nTrend: 4H + 1H aligned ✅\nStructure: {structure_text} ✅\nADX: {adx_value:.1f}\nRSI: {rsi_value:.1f} (info only)\nEMA21 distance: {distance:.2f} ATR\nNews: Clear ✅\nLot: 0.01 x2 (Partial TP)")
+    send_telegram(f"🚨 TRADE PLACED\n\nPair: {symbol}\nDirection: {direction}\nEntry: {fmt(price)}\nSL: {fmt(sl)}\nTP1: {fmt(tp1)}\nTP2: {fmt(tp2)}\n\nTrend: 4H + 1H aligned ✅\nTrigger: EMA21 Bounce ✅\nADX: {adx_value:.1f} (28+)\nRSI: {rsi_value:.1f} (info only)\nEMA21 distance: {distance:.2f} ATR\nNews: Clear ✅\nLot: 0.01 x2 (Partial TP)")
     break
-   
+         
