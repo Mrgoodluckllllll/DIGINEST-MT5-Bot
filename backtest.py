@@ -70,18 +70,6 @@ def ema_series(prices, period):
         out[i] = v
     return out
 
-def rsi_series(prices, period=14):
-    out = [None] * len(prices)
-    gains = [max(prices[i] - prices[i-1], 0) for i in range(1, len(prices))]
-    losses = [max(prices[i-1] - prices[i], 0) for i in range(1, len(prices))]
-    avg_gain = sum(gains[:period]) / period
-    avg_loss = sum(losses[:period]) / period
-    for i in range(period, len(gains)):
-        avg_gain = (avg_gain * (period - 1) + gains[i]) / period
-        avg_loss = (avg_loss * (period - 1) + losses[i]) / period
-        out[i + 1] = 100 if avg_loss == 0 else 100 - (100 / (1 + avg_gain / avg_loss))
-    return out
-
 def atr_series(candles, period=14):
     out = [None] * len(candles)
     ranges = []
@@ -138,7 +126,7 @@ def session_open(symbol, dt):
         return False
     return 9 <= lagos.hour < 20 if symbol == "XAU/USD" else 8 <= lagos.hour < 20
 
-def run_variant(symbol, candles, tp2_r=2.5):
+def run_variant(symbol, candles, tp2_r=3.0):
     prices = [c["close"] for c in candles]
     ema21 = ema_series(prices, 21)
     atrs = atr_series(candles)
@@ -245,7 +233,7 @@ def report(name, trades):
         max_dd = max(max_dd, peak - equity)
     print(f"{name}: trades={len(trades)} win%={100*len(wins)/len(trades) if trades else 0:.1f} totalR={sum(trades):+.2f} PF={pf:.2f} maxDD={max_dd:.2f}R")
 
-variants = [("TP2_20", 2.0), ("TP2_25", 2.5), ("TP2_30", 3.0)]
+variants = [("TP2_30", 3.0), ("TP2_35", 3.5), ("TP2_40", 4.0)]
 all_results = {name: [] for name, _ in variants}
 for symbol in SYMBOLS:
     candles = get_candles(symbol)
