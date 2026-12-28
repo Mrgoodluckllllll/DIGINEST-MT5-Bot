@@ -181,7 +181,7 @@ def session_open(symbol, dt):
         return False
     return 9 <= lagos.hour < 20 if symbol == "XAU/USD" else 8 <= lagos.hour < 20
 
-def run_variant(symbol, candles, use_rsi, use_be, mode="current", adx_min=22):
+def run_variant(symbol, candles, use_rsi, be_mode, mode="current", adx_min=22):
     prices = [c["close"] for c in candles]
     ema21 = ema_series(prices, 21)
     rsi = rsi_series(prices)
@@ -212,9 +212,9 @@ def run_variant(symbol, candles, use_rsi, use_be, mode="current", adx_min=22):
                 p["banked"] += 0.75
                 p["remaining"] = 0.5
                 p["tp1_done"] = True
-                if use_be:
+                if be_mode in ("on", "tp1"):
                     p["sl"] = p["entry"]
-            elif use_be and hit_be and not p["tp1_done"]:
+            elif be_mode == "on" and hit_be and not p["tp1_done"]:
                 p["sl"] = p["entry"]
             if done is None and i - p["entry_i"] >= 96:
                 move = (c["close"] - p["entry"]) / p["risk"] if buy else (p["entry"] - c["close"]) / p["risk"]
@@ -294,7 +294,7 @@ def run_variant(symbol, candles, use_rsi, use_be, mode="current", adx_min=22):
             funnel["blocked"] += 1
             continue
         position = {"direction": direction, "entry": entry, "sl": sl, "tp1": tp1, "tp2": tp2, "risk": risk, "entry_i": i + 1, "banked": 0, "remaining": 1.0, "tp1_done": False}
-    print(symbol, mode, "adx_min", adx_min, "use_be", use_be, "FUNNEL", funnel)
+    print(symbol, mode, "adx_min", adx_min, "be_mode", be_mode, "FUNNEL", funnel)
     return trades
 
 def report(name, trades):
@@ -308,16 +308,15 @@ def report(name, trades):
         max_dd = max(max_dd, peak - equity)
     print(f"{name}: trades={len(trades)} win%={100*len(wins)/len(trades) if trades else 0:.1f} totalR={sum(trades):+.2f} PF={pf:.2f} maxDD={max_dd:.2f}R")
 
-variants = [("BE_ON", True), ("BE_OFF", False)]
+variants = [("BE_ON", "on"), ("BE_TP1_ONLY", "tp1"), ("BE_OFF", "off")]
 all_results = {name: [] for name, _ in variants}
 for symbol in SYMBOLS:
     candles = get_candles(symbol)
-    for name, use_be in variants:
-        trades = run_variant(symbol, candles, False, use_be, "bounce", 28)
+    for name, be_mode in variants:
+        trades = run_variant(symbol, candles, False, be_mode, "bounce", 28)
         report(f"{symbol} {name}", trades)
         all_results[name].extend(trades)
 print("\nCOMBINED")
 for name, _ in variants:
     report(name, all_results[name])
 print("BACKTEST DONE: no trade placed, news/spread no dey inside")
-       
