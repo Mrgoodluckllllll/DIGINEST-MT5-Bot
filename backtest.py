@@ -255,7 +255,7 @@ def run_variant(symbol, candles, use_rsi, be_mode, mode="current", adx_min=22, b
         adx_now = adx(window)
         if adx_now < adx_min:
             continue
-        if adx_rising and adx_now <= adx(window[:-1]):
+        if adx_rising and adx_now <= adx(candles[i-200:i]):
             continue
         funnel["adx"] += 1
         if mode == "bos":
