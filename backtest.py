@@ -294,7 +294,7 @@ def run_variant(symbol, candles, use_rsi, use_be, mode="current", adx_min=22):
             funnel["blocked"] += 1
             continue
         position = {"direction": direction, "entry": entry, "sl": sl, "tp1": tp1, "tp2": tp2, "risk": risk, "entry_i": i + 1, "banked": 0, "remaining": 1.0, "tp1_done": False}
-    print(symbol, mode, "adx_min", adx_min, "FUNNEL", funnel)
+    print(symbol, mode, "adx_min", adx_min, "use_rsi", use_rsi, "FUNNEL", funnel)
     return trades
 
 def report(name, trades):
@@ -308,16 +308,15 @@ def report(name, trades):
         max_dd = max(max_dd, peak - equity)
     print(f"{name}: trades={len(trades)} win%={100*len(wins)/len(trades) if trades else 0:.1f} totalR={sum(trades):+.2f} PF={pf:.2f} maxDD={max_dd:.2f}R")
 
-variants = [("ADX18", 18), ("ADX20", 20), ("ADX22", 22), ("ADX25", 25), ("ADX28", 28)]
+variants = [("RSI_OFF", False), ("RSI_ON", True)]
 all_results = {name: [] for name, _ in variants}
 for symbol in SYMBOLS:
     candles = get_candles(symbol)
-    for name, adx_min in variants:
-        trades = run_variant(symbol, candles, False, True, "bounce", adx_min)
+    for name, use_rsi in variants:
+        trades = run_variant(symbol, candles, use_rsi, True, "bounce", 28)
         report(f"{symbol} {name}", trades)
         all_results[name].extend(trades)
 print("\nCOMBINED")
 for name, _ in variants:
     report(name, all_results[name])
 print("BACKTEST DONE: no trade placed, news/spread no dey inside")
-           
