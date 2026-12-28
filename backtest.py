@@ -311,7 +311,7 @@ def report(name, trades):
         max_dd = max(max_dd, peak - equity)
     print(f"{name}: trades={len(trades)} win%={100*len(wins)/len(trades) if trades else 0:.1f} totalR={sum(trades):+.2f} PF={pf:.2f} maxDD={max_dd:.2f}R")
 
-variants = [("BODY_OFF", 0), ("BODY_50", 0.5)]
+variants = [("BODY_OFF", 0), ("BODY_30", 0.3), ("BODY_40", 0.4), ("BODY_50", 0.5)]
 all_results = {name: [] for name, _ in variants}
 for symbol in SYMBOLS:
     candles = get_candles(symbol)
@@ -323,4 +323,3 @@ print("\nCOMBINED")
 for name, _ in variants:
     report(name, all_results[name])
 print("BACKTEST DONE: no trade placed, news/spread no dey inside")
-   
