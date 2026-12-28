@@ -7,7 +7,6 @@ from zoneinfo import ZoneInfo
 BASE = "https://api.tickerall.com/v1"
 KEY = os.environ["TICKERALL_API_KEY"]
 HEAD = {"Authorization": f"Bearer {KEY}"}
-SYMBOL = "XAU/USD"
 SPREAD = 0.35
 
 VARIANTS = {
@@ -35,6 +34,30 @@ def session():
     return r.json()["accountId"]
 
 AID = session()
+
+def resolve_symbol():
+    r = requests.get(f"{BASE}/accounts/{AID}/symbols", headers=HEAD, timeout=60)
+    print("symbols", r.status_code, r.text[:1000])
+    r.raise_for_status()
+    data = r.json()
+    items = data.get("symbols", data if isinstance(data, list) else [])
+    names = []
+    for item in items:
+        if isinstance(item, str):
+            names.append(item)
+        elif isinstance(item, dict):
+            names.append(item.get("symbol") or item.get("name") or "")
+    gold = [n for n in names if "XAU" in n.upper() or "GOLD" in n.upper()]
+    print("gold symbols:", gold)
+    if not gold:
+        raise RuntimeError(f"No gold symbol found. Symbols sample: {names[:50]}")
+    for preferred in ["XAUUSD", "XAUUSDm", "XAUUSD.", "GOLD"]:
+        if preferred in gold:
+            return preferred
+    return gold[0]
+
+SYMBOL = resolve_symbol()
+print("Using symbol:", SYMBOL)
 
 def fetch(timeframe, count):
     r = requests.get(
@@ -219,4 +242,3 @@ if __name__ == "__main__":
         trades = run_variant(df, cfg)
         print(name, metrics(trades))
         trades.to_csv(f"strategy_b_{name}.csv", index=False)
-  
