@@ -184,7 +184,7 @@ def session_open(symbol, dt):
         return False
     return 9 <= lagos.hour < 20 if symbol == "XAU/USD" else 8 <= lagos.hour < 20
 
-def run_variant(symbol, candles, use_rsi, be_mode, mode="current", adx_min=22, body_min=0):
+def run_variant(symbol, candles, use_rsi, be_mode, mode="current", adx_min=22, body_min=0, adx_rising=False):
     prices = [c["close"] for c in candles]
     ema21 = ema_series(prices, 21)
     rsi = rsi_series(prices)
@@ -252,7 +252,10 @@ def run_variant(symbol, candles, use_rsi, be_mode, mode="current", adx_min=22, b
             continue
         funnel["rsi"] += 1
         window = candles[i-199:i+1]
-        if adx(window) < adx_min:
+        adx_now = adx(window)
+        if adx_now < adx_min:
+            continue
+        if adx_rising and adx_now <= adx(window[:-1]):
             continue
         funnel["adx"] += 1
         if mode == "bos":
@@ -297,7 +300,7 @@ def run_variant(symbol, candles, use_rsi, be_mode, mode="current", adx_min=22, b
             funnel["blocked"] += 1
             continue
         position = {"direction": direction, "entry": entry, "sl": sl, "tp1": tp1, "tp2": tp2, "risk": risk, "entry_i": i + 1, "banked": 0, "remaining": 1.0, "tp1_done": False}
-    print(symbol, mode, "adx_min", adx_min, "be_mode", be_mode, "body_min", body_min, "FUNNEL", funnel)
+    print(symbol, mode, "adx_min", adx_min, "be_mode", be_mode, "body_min", body_min, "adx_rising", adx_rising, "FUNNEL", funnel)
     return trades
 
 def report(name, trades):
@@ -311,12 +314,12 @@ def report(name, trades):
         max_dd = max(max_dd, peak - equity)
     print(f"{name}: trades={len(trades)} win%={100*len(wins)/len(trades) if trades else 0:.1f} totalR={sum(trades):+.2f} PF={pf:.2f} maxDD={max_dd:.2f}R")
 
-variants = [("BODY_OFF", 0), ("BODY_30", 0.3), ("BODY_40", 0.4), ("BODY_50", 0.5)]
+variants = [("ADX_RISING_OFF", False), ("ADX_RISING_ON", True)]
 all_results = {name: [] for name, _ in variants}
 for symbol in SYMBOLS:
     candles = get_candles(symbol)
-    for name, body_min in variants:
-        trades = run_variant(symbol, candles, False, "off", "bounce", 28, body_min)
+    for name, adx_rising in variants:
+        trades = run_variant(symbol, candles, False, "off", "bounce", 28, 0.3, adx_rising)
         report(f"{symbol} {name}", trades)
         all_results[name].extend(trades)
 print("\nCOMBINED")
