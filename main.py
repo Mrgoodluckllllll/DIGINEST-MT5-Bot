@@ -383,7 +383,7 @@ for symbol in SYMBOLS:
         sl = min(price - (atr * 1.2), recent_low - (atr * 0.2))
         risk = price - sl
         tp1 = price + (risk * 1.5)
-        tp2 = price + (risk * 2.5)
+        tp2 = price + (risk * 3.0)
         if price < swing_high < tp1:
             print(symbol, "BLOCK: swing high resistance dey before TP1", fmt(swing_high))
             continue
@@ -392,7 +392,7 @@ for symbol in SYMBOLS:
         sl = max(price + (atr * 1.2), recent_high + (atr * 0.2))
         risk = sl - price
         tp1 = price - (risk * 1.5)
-        tp2 = price - (risk * 2.5)
+        tp2 = price - (risk * 3.0)
         if tp1 < swing_low < price:
             print(symbol, "BLOCK: swing low support dey before TP1", fmt(swing_low))
             continue
