@@ -304,7 +304,6 @@ if MODE == "test":
 if MODE == "report":
     daily_report()
     exit()
-# BE_OFF: backtest show BE dey reduce profit, original SL remain
 print("Breakeven manager OFF")
 minute = datetime.now(timezone.utc).minute
 if MODE != "force" and minute % 15 not in (3, 4, 5, 6, 7):
@@ -343,13 +342,14 @@ for symbol in SYMBOLS:
     rsi_value = rsi(prices)
     atr = atr_value(candles, 14)
     adx_value = adx(candles)
+    adx_prev = adx(candles[:-4])
     swing_high = max(float(c["high"]) for c in candles[-21:-1])
     swing_low = min(float(c["low"]) for c in candles[-21:-1])
     bounce_up, bounce_down, body_pct = bounce_direction(candles, ema21, atr)
     distance = abs(closed_close - ema21) / atr if atr else 99
     decimals = 2 if symbol == "XAU/USD" else 3
     fmt = lambda x: f"{x:.{decimals}f}"
-    print(symbol, fmt(price), "CLOSED:", fmt(closed_close), "4H:", "UP" if trend_4h_up else "DOWN", "1H:", "UP" if trend_1h_up else "DOWN", "EMA21:", fmt(ema21), "DIST_ATR:", round(distance, 2), "ADX:", round(adx_value, 1), "RSI:", round(rsi_value, 1), "ATR:", fmt(atr), "BODY_PCT:", round(body_pct, 1), "BOUNCE_UP:", bounce_up, "BOUNCE_DOWN:", bounce_down)
+    print(symbol, fmt(price), "CLOSED:", fmt(closed_close), "4H:", "UP" if trend_4h_up else "DOWN", "1H:", "UP" if trend_1h_up else "DOWN", "EMA21:", fmt(ema21), "DIST_ATR:", round(distance, 2), "ADX:", round(adx_value, 1), "ADX_PREV:", round(adx_prev, 1), "RSI:", round(rsi_value, 1), "ATR:", fmt(atr), "BODY_PCT:", round(body_pct, 1), "BOUNCE_UP:", bounce_up, "BOUNCE_DOWN:", bounce_down)
     if abs(price - closed_close) > atr * 0.35:
         print(symbol, "BLOCK: price don move from closed candle", round(abs(price - closed_close) / atr, 2), "ATR")
         continue
@@ -377,6 +377,12 @@ for symbol in SYMBOLS:
         if trend_4h_down and trend_1h_down and closed_close >= ema21:
             reasons.append("SELL trend but closed price above EMA21")
         print(symbol, "NO TRADE:", "; ".join(reasons) if reasons else "Gate no complete")
+        early_buy = trend_4h_up and trend_1h_up and closed_close > ema21 and distance <= 1.0 and bounce_up and not bounce_down
+        early_sell = trend_4h_down and trend_1h_down and closed_close < ema21 and distance <= 1.0 and bounce_down and not bounce_up
+        if (early_buy or early_sell) and adx_prev < 22 <= adx_value < 28:
+            early_dir = "BUY" if early_buy else "SELL"
+            send_telegram(f"👀 EARLY ALERT - NO TRADE\n\nPair: {symbol}\nDirection: {early_dir}\nPrice: {fmt(price)}\nADX: {adx_prev:.1f} -> {adx_value:.1f} (cross 22, rising)\nBody: {body_pct:.1f}%\nEMA21 distance: {distance:.2f} ATR\n\nMain bot still dey wait ADX 28.")
+            print(symbol, "EARLY ALERT sent:", early_dir)
         continue
     if direction == "BUY":
         recent_low = min(float(c["low"]) for c in candles[-6:])
