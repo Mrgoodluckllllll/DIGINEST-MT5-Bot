@@ -122,53 +122,7 @@ def adx(candles, period=14):
         v = (v * (period - 1) + dx) / period
     return v
 
-def choch_direction(candles, atr, lookback=60, swing=2):
-    use = candles[-lookback:]
-    highs, lows = [], []
-    for i in range(swing, len(use) - swing):
-        if all(use[i]["high"] > use[i-j]["high"] and use[i]["high"] > use[i+j]["high"] for j in range(1, swing+1)):
-            highs.append(use[i]["high"])
-        if all(use[i]["low"] < use[i-j]["low"] and use[i]["low"] < use[i+j]["low"] for j in range(1, swing+1)):
-            lows.append(use[i]["low"])
-    up = down = False
-    if len(highs) >= 2 and len(lows) >= 2:
-        recent = use[-4:]
-        closes = [c["close"] for c in recent]
-        strong = abs(recent[-1]["close"] - recent[-1]["open"]) >= atr * 0.5
-        buffer = atr * 0.05
-        if strong and highs[-1] > highs[-2] and lows[-1] > lows[-2] and closes[-1] < lows[-1] - buffer and any(c >= lows[-1] for c in closes[:-1]):
-            down = True
-        if strong and highs[-1] < highs[-2] and lows[-1] < lows[-2] and closes[-1] > highs[-1] + buffer and any(c <= highs[-1] for c in closes[:-1]):
-            up = True
-    return up, down
-
-def retest_confirmation(candles, atr):
-    tolerance = atr * 0.25
-    up = down = False
-    for bos_index in range(len(candles) - 9, len(candles) - 1):
-        before = candles[max(0, bos_index - 20):bos_index]
-        if len(before) < 10:
-            continue
-        swing_high = max(c["high"] for c in before)
-        swing_low = min(c["low"] for c in before)
-        bos_close = candles[bos_index]["close"]
-        last = candles[-1]
-        if bos_close > swing_high and last["low"] <= swing_high + tolerance and last["close"] > swing_high and last["close"] > last["open"] and last["close"] > (last["high"] + last["low"]) / 2:
-            up = True
-        if bos_close < swing_low and last["high"] >= swing_low - tolerance and last["close"] < swing_low and last["close"] < last["open"] and last["close"] < (last["high"] + last["low"]) / 2:
-            down = True
-    return up, down
-
-def bos_direction(candles):
-    before = candles[-21:-1]
-    last, prev = candles[-1], candles[-2]
-    swing_high = max(c["high"] for c in before)
-    swing_low = min(c["low"] for c in before)
-    up = last["close"] > swing_high and prev["close"] <= swing_high
-    down = last["close"] < swing_low and prev["close"] >= swing_low
-    return up, down
-
-def bounce_direction(candles, ema, atr, body_min=0):
+def bounce_direction(candles, ema, atr, body_min=0.3):
     last = candles[-1]
     mid = (last["high"] + last["low"]) / 2
     candle_range = last["high"] - last["low"]
@@ -184,10 +138,9 @@ def session_open(symbol, dt):
         return False
     return 9 <= lagos.hour < 20 if symbol == "XAU/USD" else 8 <= lagos.hour < 20
 
-def run_variant(symbol, candles, use_rsi, be_mode, mode="current", adx_min=22, body_min=0, adx_rising=False):
+def run_variant(symbol, candles, tp2_r=2.5):
     prices = [c["close"] for c in candles]
     ema21 = ema_series(prices, 21)
-    rsi = rsi_series(prices)
     atrs = atr_series(candles)
     candles_1h, candles_4h = resample(candles, 60), resample(candles, 240)
     closes_1h = [c["close"] for c in candles_1h]
@@ -196,7 +149,7 @@ def run_variant(symbol, candles, use_rsi, be_mode, mode="current", adx_min=22, b
     times_1h = [c["dt"] for c in candles_1h]
     times_4h = [c["dt"] for c in candles_4h]
     trades, position, last_exit = [], None, -999
-    funnel = {"session": 0, "trend": 0, "ema": 0, "rsi": 0, "adx": 0, "structure": 0, "blocked": 0}
+    funnel = {"session": 0, "trend": 0, "ema": 0, "adx": 0, "structure": 0, "blocked": 0}
     for i in range(200, len(candles) - 1):
         c = candles[i]
         if position:
@@ -205,20 +158,15 @@ def run_variant(symbol, candles, use_rsi, be_mode, mode="current", adx_min=22, b
             hit_sl = c["low"] <= p["sl"] if buy else c["high"] >= p["sl"]
             hit_tp1 = c["high"] >= p["tp1"] if buy else c["low"] <= p["tp1"]
             hit_tp2 = c["high"] >= p["tp2"] if buy else c["low"] <= p["tp2"]
-            hit_be = c["high"] >= p["entry"] + p["risk"] if buy else c["low"] <= p["entry"] - p["risk"]
             done = None
             if hit_sl:
-                done = p["banked"] + (0 if p["sl"] == p["entry"] else -1) * p["remaining"]
+                done = p["banked"] - p["remaining"]
             elif hit_tp2:
-                done = p["banked"] + (1.5 if not p["tp1_done"] else 0) * 0.5 + 2.5 * 0.5
+                done = p["banked"] + (0 if p["tp1_done"] else 0.75) + tp2_r * 0.5
             elif hit_tp1 and not p["tp1_done"]:
                 p["banked"] += 0.75
                 p["remaining"] = 0.5
                 p["tp1_done"] = True
-                if be_mode in ("on", "tp1"):
-                    p["sl"] = p["entry"]
-            elif be_mode == "on" and hit_be and not p["tp1_done"]:
-                p["sl"] = p["entry"]
             if done is None and i - p["entry_i"] >= 96:
                 move = (c["close"] - p["entry"]) / p["risk"] if buy else (p["entry"] - c["close"]) / p["risk"]
                 done = p["banked"] + move * p["remaining"]
@@ -231,7 +179,7 @@ def run_variant(symbol, candles, use_rsi, be_mode, mode="current", adx_min=22, b
         funnel["session"] += 1
         idx_1h = bisect_right(times_1h, c["dt"] - timedelta(hours=1)) - 1
         idx_4h = bisect_right(times_4h, c["dt"] - timedelta(hours=4)) - 1
-        if idx_1h < 50 or idx_4h < 50 or not ema21[i] or not atrs[i] or rsi[i] is None:
+        if idx_1h < 50 or idx_4h < 50 or not ema21[i] or not atrs[i]:
             continue
         trend_up = closes_1h[idx_1h] > ema_1h[idx_1h] and closes_4h[idx_4h] > ema_4h[idx_4h]
         trend_down = closes_1h[idx_1h] < ema_1h[idx_1h] and closes_4h[idx_4h] < ema_4h[idx_4h]
@@ -246,28 +194,11 @@ def run_variant(symbol, candles, use_rsi, be_mode, mode="current", adx_min=22, b
         if trend_down and price >= ema21[i]:
             continue
         funnel["ema"] += 1
-        if use_rsi and trend_up and not (50 <= rsi[i] <= 68):
-            continue
-        if use_rsi and trend_down and not (32 <= rsi[i] <= 50):
-            continue
-        funnel["rsi"] += 1
         window = candles[i-199:i+1]
-        adx_now = adx(window)
-        if adx_now < adx_min:
-            continue
-        if adx_rising and adx_now <= adx(candles[i-200:i]):
+        if adx(window) < 28:
             continue
         funnel["adx"] += 1
-        if mode == "bos":
-            structure_up, structure_down = bos_direction(window)
-        elif mode == "bounce":
-            structure_up, structure_down = bounce_direction(window, ema21[i], atr, body_min)
-        elif mode == "none":
-            structure_up, structure_down = trend_up, trend_down
-        else:
-            choch_up, choch_down = choch_direction(window, atr)
-            retest_up, retest_down = retest_confirmation(window, atr)
-            structure_up, structure_down = retest_up or choch_up, retest_down or choch_down
+        structure_up, structure_down = bounce_direction(window, ema21[i], atr, 0.3)
         direction = None
         if trend_up and structure_up and not structure_down:
             direction = "BUY"
@@ -285,14 +216,14 @@ def run_variant(symbol, candles, use_rsi, be_mode, mode="current", adx_min=22, b
         if direction == "BUY":
             sl = min(entry - atr * 1.2, min(x["low"] for x in window[-6:]) - atr * 0.2)
             risk = entry - sl
-            tp1, tp2 = entry + risk * 1.5, entry + risk * 2.5
+            tp1, tp2 = entry + risk * 1.5, entry + risk * tp2_r
             if entry < swing_high < tp1:
                 funnel["blocked"] += 1
                 continue
         else:
             sl = max(entry + atr * 1.2, max(x["high"] for x in window[-6:]) + atr * 0.2)
             risk = sl - entry
-            tp1, tp2 = entry - risk * 1.5, entry - risk * 2.5
+            tp1, tp2 = entry - risk * 1.5, entry - risk * tp2_r
             if tp1 < swing_low < entry:
                 funnel["blocked"] += 1
                 continue
@@ -300,7 +231,7 @@ def run_variant(symbol, candles, use_rsi, be_mode, mode="current", adx_min=22, b
             funnel["blocked"] += 1
             continue
         position = {"direction": direction, "entry": entry, "sl": sl, "tp1": tp1, "tp2": tp2, "risk": risk, "entry_i": i + 1, "banked": 0, "remaining": 1.0, "tp1_done": False}
-    print(symbol, mode, "adx_min", adx_min, "be_mode", be_mode, "body_min", body_min, "adx_rising", adx_rising, "FUNNEL", funnel)
+    print(symbol, "tp2_r", tp2_r, "FUNNEL", funnel)
     return trades
 
 def report(name, trades):
@@ -314,12 +245,12 @@ def report(name, trades):
         max_dd = max(max_dd, peak - equity)
     print(f"{name}: trades={len(trades)} win%={100*len(wins)/len(trades) if trades else 0:.1f} totalR={sum(trades):+.2f} PF={pf:.2f} maxDD={max_dd:.2f}R")
 
-variants = [("ADX_RISING_OFF", False), ("ADX_RISING_ON", True)]
+variants = [("TP2_20", 2.0), ("TP2_25", 2.5), ("TP2_30", 3.0)]
 all_results = {name: [] for name, _ in variants}
 for symbol in SYMBOLS:
     candles = get_candles(symbol)
-    for name, adx_rising in variants:
-        trades = run_variant(symbol, candles, False, "off", "bounce", 28, 0.3, adx_rising)
+    for name, tp2_r in variants:
+        trades = run_variant(symbol, candles, tp2_r)
         report(f"{symbol} {name}", trades)
         all_results[name].extend(trades)
 print("\nCOMBINED")
