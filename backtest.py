@@ -126,7 +126,7 @@ def session_open(symbol, dt):
         return False
     return 9 <= lagos.hour < 20 if symbol == "XAU/USD" else 8 <= lagos.hour < 20
 
-def run_variant(symbol, candles, be_tp1=False):
+def run_variant(symbol, candles, adx_min=28):
     prices = [c["close"] for c in candles]
     ema21 = ema_series(prices, 21)
     atrs = atr_series(candles)
@@ -143,21 +143,18 @@ def run_variant(symbol, candles, be_tp1=False):
         if position:
             p = position
             buy = p["direction"] == "BUY"
-            sl_price = p["entry"] if p["be_done"] else p["sl"]
-            hit_sl = c["low"] <= sl_price if buy else c["high"] >= sl_price
+            hit_sl = c["low"] <= p["sl"] if buy else c["high"] >= p["sl"]
             hit_tp1 = c["high"] >= p["tp1"] if buy else c["low"] <= p["tp1"]
             hit_tp2 = c["high"] >= p["tp2"] if buy else c["low"] <= p["tp2"]
             done = None
             if hit_sl:
-                done = p["banked"] + (0 if p["be_done"] else -p["remaining"])
+                done = p["banked"] - p["remaining"]
             elif hit_tp2:
                 done = p["banked"] + (0 if p["tp1_done"] else 0.75) + 1.5
             elif hit_tp1 and not p["tp1_done"]:
                 p["banked"] += 0.75
                 p["remaining"] = 0.5
                 p["tp1_done"] = True
-                if be_tp1:
-                    p["be_done"] = True
             if done is None and i - p["entry_i"] >= 96:
                 move = (c["close"] - p["entry"]) / p["risk"] if buy else (p["entry"] - c["close"]) / p["risk"]
                 done = p["banked"] + move * p["remaining"]
@@ -186,7 +183,7 @@ def run_variant(symbol, candles, be_tp1=False):
             continue
         funnel["ema"] += 1
         window = candles[i-199:i+1]
-        if adx(window) < 28:
+        if adx(window) < adx_min:
             continue
         funnel["adx"] += 1
         structure_up, structure_down = bounce_direction(window, ema21[i], atr, 0.3)
@@ -221,8 +218,8 @@ def run_variant(symbol, candles, be_tp1=False):
         if risk > atr * 2.0 or risk <= 0:
             funnel["blocked"] += 1
             continue
-        position = {"direction": direction, "entry": entry, "sl": sl, "tp1": tp1, "tp2": tp2, "risk": risk, "entry_i": i + 1, "banked": 0, "remaining": 1.0, "tp1_done": False, "be_done": False}
-    print(symbol, "be_tp1", be_tp1, "FUNNEL", funnel)
+        position = {"direction": direction, "entry": entry, "sl": sl, "tp1": tp1, "tp2": tp2, "risk": risk, "entry_i": i + 1, "banked": 0, "remaining": 1.0, "tp1_done": False}
+    print(symbol, "adx_min", adx_min, "FUNNEL", funnel)
     return trades
 
 def report(name, trades):
@@ -236,15 +233,16 @@ def report(name, trades):
         max_dd = max(max_dd, peak - equity)
     print(f"{name}: trades={len(trades)} win%={100*len(wins)/len(trades) if trades else 0:.1f} totalR={sum(trades):+.2f} PF={pf:.2f} maxDD={max_dd:.2f}R")
 
-variants = [("BE_OFF", False), ("BE_TP1", True)]
+variants = [("ADX_25", 25), ("ADX_28", 28), ("ADX_32", 32)]
 all_results = {name: [] for name, _ in variants}
 for symbol in SYMBOLS:
     candles = get_candles(symbol)
-    for name, be_tp1 in variants:
-        trades = run_variant(symbol, candles, be_tp1)
+    for name, adx_min in variants:
+        trades = run_variant(symbol, candles, adx_min)
         report(f"{symbol} {name}", trades)
         all_results[name].extend(trades)
 print("\nCOMBINED")
 for name, _ in variants:
     report(name, all_results[name])
 print("BACKTEST DONE: no trade placed, news/spread no dey inside")
+           
