@@ -168,11 +168,14 @@ def bos_direction(candles):
     down = last["close"] < swing_low and prev["close"] >= swing_low
     return up, down
 
-def bounce_direction(candles, ema, atr):
+def bounce_direction(candles, ema, atr, body_min=0):
     last = candles[-1]
     mid = (last["high"] + last["low"]) / 2
-    up = last["low"] <= ema + atr * 0.25 and last["close"] > ema and last["close"] > last["open"] and last["close"] > mid
-    down = last["high"] >= ema - atr * 0.25 and last["close"] < ema and last["close"] < last["open"] and last["close"] < mid
+    candle_range = last["high"] - last["low"]
+    body = abs(last["close"] - last["open"])
+    strong_body = candle_range > 0 and body >= candle_range * body_min
+    up = strong_body and last["low"] <= ema + atr * 0.25 and last["close"] > ema and last["close"] > last["open"] and last["close"] > mid
+    down = strong_body and last["high"] >= ema - atr * 0.25 and last["close"] < ema and last["close"] < last["open"] and last["close"] < mid
     return up, down
 
 def session_open(symbol, dt):
@@ -181,7 +184,7 @@ def session_open(symbol, dt):
         return False
     return 9 <= lagos.hour < 20 if symbol == "XAU/USD" else 8 <= lagos.hour < 20
 
-def run_variant(symbol, candles, use_rsi, be_mode, mode="current", adx_min=22):
+def run_variant(symbol, candles, use_rsi, be_mode, mode="current", adx_min=22, body_min=0):
     prices = [c["close"] for c in candles]
     ema21 = ema_series(prices, 21)
     rsi = rsi_series(prices)
@@ -255,7 +258,7 @@ def run_variant(symbol, candles, use_rsi, be_mode, mode="current", adx_min=22):
         if mode == "bos":
             structure_up, structure_down = bos_direction(window)
         elif mode == "bounce":
-            structure_up, structure_down = bounce_direction(window, ema21[i], atr)
+            structure_up, structure_down = bounce_direction(window, ema21[i], atr, body_min)
         elif mode == "none":
             structure_up, structure_down = trend_up, trend_down
         else:
@@ -294,7 +297,7 @@ def run_variant(symbol, candles, use_rsi, be_mode, mode="current", adx_min=22):
             funnel["blocked"] += 1
             continue
         position = {"direction": direction, "entry": entry, "sl": sl, "tp1": tp1, "tp2": tp2, "risk": risk, "entry_i": i + 1, "banked": 0, "remaining": 1.0, "tp1_done": False}
-    print(symbol, mode, "adx_min", adx_min, "be_mode", be_mode, "FUNNEL", funnel)
+    print(symbol, mode, "adx_min", adx_min, "be_mode", be_mode, "body_min", body_min, "FUNNEL", funnel)
     return trades
 
 def report(name, trades):
@@ -308,15 +311,16 @@ def report(name, trades):
         max_dd = max(max_dd, peak - equity)
     print(f"{name}: trades={len(trades)} win%={100*len(wins)/len(trades) if trades else 0:.1f} totalR={sum(trades):+.2f} PF={pf:.2f} maxDD={max_dd:.2f}R")
 
-variants = [("BE_ON", "on"), ("BE_TP1_ONLY", "tp1"), ("BE_OFF", "off")]
+variants = [("BODY_OFF", 0), ("BODY_50", 0.5)]
 all_results = {name: [] for name, _ in variants}
 for symbol in SYMBOLS:
     candles = get_candles(symbol)
-    for name, be_mode in variants:
-        trades = run_variant(symbol, candles, False, be_mode, "bounce", 28)
+    for name, body_min in variants:
+        trades = run_variant(symbol, candles, False, "off", "bounce", 28, body_min)
         report(f"{symbol} {name}", trades)
         all_results[name].extend(trades)
 print("\nCOMBINED")
 for name, _ in variants:
     report(name, all_results[name])
 print("BACKTEST DONE: no trade placed, news/spread no dey inside")
+   
