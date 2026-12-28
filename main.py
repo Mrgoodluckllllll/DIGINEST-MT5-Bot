@@ -290,9 +290,12 @@ def bounce_direction(candles, ema_value, atr):
     last_low = float(last["low"])
     last_close = float(last["close"])
     mid = (last_high + last_low) / 2
-    bounce_up = last_low <= ema_value + atr * 0.25 and last_close > ema_value and last_close > last_open and last_close > mid
-    bounce_down = last_high >= ema_value - atr * 0.25 and last_close < ema_value and last_close < last_open and last_close < mid
-    return bounce_up, bounce_down
+    candle_range = last_high - last_low
+    body_pct = abs(last_close - last_open) / candle_range * 100 if candle_range > 0 else 0
+    strong_body = body_pct >= 30
+    bounce_up = strong_body and last_low <= ema_value + atr * 0.25 and last_close > ema_value and last_close > last_open and last_close > mid
+    bounce_down = strong_body and last_high >= ema_value - atr * 0.25 and last_close < ema_value and last_close < last_open and last_close < mid
+    return bounce_up, bounce_down, body_pct
 if MODE == "test":
     for symbol in SYMBOLS:
         get_candles(symbol)
@@ -342,11 +345,11 @@ for symbol in SYMBOLS:
     adx_value = adx(candles)
     swing_high = max(float(c["high"]) for c in candles[-21:-1])
     swing_low = min(float(c["low"]) for c in candles[-21:-1])
-    bounce_up, bounce_down = bounce_direction(candles, ema21, atr)
+    bounce_up, bounce_down, body_pct = bounce_direction(candles, ema21, atr)
     distance = abs(closed_close - ema21) / atr if atr else 99
     decimals = 2 if symbol == "XAU/USD" else 3
     fmt = lambda x: f"{x:.{decimals}f}"
-    print(symbol, fmt(price), "CLOSED:", fmt(closed_close), "4H:", "UP" if trend_4h_up else "DOWN", "1H:", "UP" if trend_1h_up else "DOWN", "EMA21:", fmt(ema21), "DIST_ATR:", round(distance, 2), "ADX:", round(adx_value, 1), "RSI:", round(rsi_value, 1), "ATR:", fmt(atr), "BOUNCE_UP:", bounce_up, "BOUNCE_DOWN:", bounce_down)
+    print(symbol, fmt(price), "CLOSED:", fmt(closed_close), "4H:", "UP" if trend_4h_up else "DOWN", "1H:", "UP" if trend_1h_up else "DOWN", "EMA21:", fmt(ema21), "DIST_ATR:", round(distance, 2), "ADX:", round(adx_value, 1), "RSI:", round(rsi_value, 1), "ATR:", fmt(atr), "BODY_PCT:", round(body_pct, 1), "BOUNCE_UP:", bounce_up, "BOUNCE_DOWN:", bounce_down)
     if abs(price - closed_close) > atr * 0.35:
         print(symbol, "BLOCK: price don move from closed candle", round(abs(price - closed_close) / atr, 2), "ATR")
         continue
@@ -361,6 +364,8 @@ for symbol in SYMBOLS:
             reasons.append("4H/1H trend no align")
         if adx_value < 28:
             reasons.append(f"ADX {adx_value:.1f} below 28")
+        if body_pct < 30:
+            reasons.append(f"Bounce body {body_pct:.1f}% below 30%")
         if not bounce_up and not bounce_down:
             reasons.append("No EMA21 bounce trigger")
         if bounce_up and bounce_down:
@@ -404,7 +409,5 @@ for symbol in SYMBOLS:
         continue
     trade2 = place_trade(symbol, direction, sl, tp2, allow_multiple=True)
     print(symbol, "Partial TP trades:", trade1, trade2)
-    send_telegram(f"🚨 TRADE PLACED\n\nPair: {symbol}\nDirection: {direction}\nEntry: {fmt(price)}\nSL: {fmt(sl)}\nTP1: {fmt(tp1)}\nTP2: {fmt(tp2)}\n\nTrend: 4H + 1H aligned ✅\nTrigger: EMA21 Bounce ✅\nADX: {adx_value:.1f} (28+)\nRSI: {rsi_value:.1f} (info only)\nEMA21 distance: {distance:.2f} ATR\nNews: Clear ✅\nLot: 0.01 x2 (Partial TP)\nBE: OFF")
+    send_telegram(f"🚨 TRADE PLACED\n\nPair: {symbol}\nDirection: {direction}\nEntry: {fmt(price)}\nSL: {fmt(sl)}\nTP1: {fmt(tp1)}\nTP2: {fmt(tp2)}\n\nTrend: 4H + 1H aligned ✅\nTrigger: EMA21 Bounce ✅\nBody: {body_pct:.1f}% (30%+)\nADX: {adx_value:.1f} (28+)\nRSI: {rsi_value:.1f} (info only)\nEMA21 distance: {distance:.2f} ATR\nNews: Clear ✅\nLot: 0.01 x2 (Partial TP)\nBE: OFF")
     break
-       
-    
