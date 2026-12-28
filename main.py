@@ -301,10 +301,11 @@ if MODE == "test":
 if MODE == "report":
     daily_report()
     exit()
-manage_breakeven()
+# BE_OFF: backtest show BE dey reduce profit, original SL remain
+print("Breakeven manager OFF")
 minute = datetime.now(timezone.utc).minute
 if MODE != "force" and minute % 15 not in (3, 4, 5, 6, 7):
-    exit(print(f"Manager only run, minute {minute}, signal check skip"))
+    exit(print(f"Off-signal minute {minute}, signal check skip"))
 if MODE != "force" and cooldown_active():
     exit(print("Cooldown active"))
 if MODE != "force" and daily_limit_hit():
@@ -403,6 +404,7 @@ for symbol in SYMBOLS:
         continue
     trade2 = place_trade(symbol, direction, sl, tp2, allow_multiple=True)
     print(symbol, "Partial TP trades:", trade1, trade2)
-    send_telegram(f"🚨 TRADE PLACED\n\nPair: {symbol}\nDirection: {direction}\nEntry: {fmt(price)}\nSL: {fmt(sl)}\nTP1: {fmt(tp1)}\nTP2: {fmt(tp2)}\n\nTrend: 4H + 1H aligned ✅\nTrigger: EMA21 Bounce ✅\nADX: {adx_value:.1f} (28+)\nRSI: {rsi_value:.1f} (info only)\nEMA21 distance: {distance:.2f} ATR\nNews: Clear ✅\nLot: 0.01 x2 (Partial TP)")
+    send_telegram(f"🚨 TRADE PLACED\n\nPair: {symbol}\nDirection: {direction}\nEntry: {fmt(price)}\nSL: {fmt(sl)}\nTP1: {fmt(tp1)}\nTP2: {fmt(tp2)}\n\nTrend: 4H + 1H aligned ✅\nTrigger: EMA21 Bounce ✅\nADX: {adx_value:.1f} (28+)\nRSI: {rsi_value:.1f} (info only)\nEMA21 distance: {distance:.2f} ATR\nNews: Clear ✅\nLot: 0.01 x2 (Partial TP)\nBE: OFF")
     break
-         
+       
+    
