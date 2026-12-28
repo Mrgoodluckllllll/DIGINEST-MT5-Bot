@@ -50,7 +50,7 @@ def resolve_symbol():
     gold = [n for n in names if "XAU" in n.upper() or "GOLD" in n.upper()]
     print("gold symbols:", gold)
     if not gold:
-        raise RuntimeError(f"No gold symbol found. Symbols sample: {names[:50]}")
+        raise RuntimeError(f"No gold symbol found: {names[:50]}")
     for preferred in ["XAUUSD", "XAUUSDm", "XAUUSD.", "GOLD"]:
         if preferred in gold:
             return preferred
@@ -59,11 +59,11 @@ def resolve_symbol():
 SYMBOL = resolve_symbol()
 print("Using symbol:", SYMBOL)
 
-def fetch(timeframe, count):
+def fetch(timeframe, hours):
     r = requests.get(
         f"{BASE}/accounts/{AID}/candles",
         headers=HEAD,
-        params={"symbol": SYMBOL, "timeframe": timeframe, "count": count},
+        params={"symbol": SYMBOL, "timeframe": timeframe, "hours": hours},
         timeout=60,
     )
     print(timeframe, r.status_code, r.text[:300])
@@ -99,8 +99,8 @@ def add_indicators(df):
     return df
 
 def prepare():
-    m15 = add_indicators(fetch("M15", 30000))
-    h1 = fetch("H1", 8000)
+    m15 = add_indicators(fetch("M15", 8760))
+    h1 = fetch("H1", 8760)
     h1["ema50"] = h1["close"].ewm(span=50, adjust=False).mean()
     h1["ema50_prev"] = h1["ema50"].shift(1)
     h1["available"] = h1["time"] + pd.Timedelta(hours=1)
