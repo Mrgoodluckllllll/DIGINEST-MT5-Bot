@@ -124,8 +124,12 @@ def get_history_trades(headers, account_id):
     history = tickerall_get(headers, account_id, "history")
     print("History raw:", history)
     if isinstance(history, dict):
-        return history.get("history") or history.get("trades") or history.get("data") or history.get("items") or []
-    return history
+        trades = history.get("history") or history.get("trades") or history.get("data") or history.get("items") or []
+    else:
+        trades = history
+    ours = [t for t in trades if isinstance(t, dict) and "DIGINEST" in str(t.get("comment", ""))]
+    print(f"History filtered: {len(ours)} DIGINEST trades out of {len(trades)}")
+    return ours
 
 def today_profits(headers, account_id):
     trades = get_history_trades(headers, account_id)
@@ -158,7 +162,7 @@ def daily_limit_hit():
 def cooldown_active():
     try:
         headers, account_id = tickerall_session()
-        positions = get_positions(headers, account_id)
+        positions = [p for p in get_positions(headers, account_id) if "DIGINEST" in str(p.get("comment", ""))]
         trades = get_history_trades(headers, account_id)
         times = []
         for t in list(positions) + list(trades):
@@ -184,7 +188,7 @@ def daily_report():
     profits = today_profits(headers, account_id)
     wins = sum(1 for p in profits if p > 0)
     losses = sum(1 for p in profits if p < 0)
-    positions = get_positions(headers, account_id)
+    positions = [p for p in get_positions(headers, account_id) if "DIGINEST" in str(p.get("comment", ""))]
     lagos_today = (datetime.now(timezone.utc) + timedelta(hours=1)).date().isoformat()
     send_telegram(f"📊 DAILY REPORT - {lagos_today}\n\nClosed trades: {len(profits)}\nWins: {wins}\nLosses: {losses}\nTotal profit: {sum(profits):+.2f} USD\nStill open: {len(positions)}")
 
