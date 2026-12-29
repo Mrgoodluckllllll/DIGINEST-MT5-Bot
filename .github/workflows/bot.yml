@@ -4,13 +4,22 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "trade or report"
+        description: "Bot mode"
         required: false
         default: "trade"
-        type: string
+        type: choice
+        options:
+          - trade
+          - test
+          - report
+          - force
 
 permissions:
   contents: write
+
+concurrency:
+  group: pocket-signal-bot
+  cancel-in-progress: false
 
 jobs:
   run-bot:
@@ -24,9 +33,6 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install requests
-        run: pip install requests
-
       - name: Run bot
         env:
           BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
@@ -39,10 +45,10 @@ jobs:
         run: python main.py
 
       - name: Save memory
-        if: ${{ inputs.mode != 'report' }}
+        if: ${{ inputs.mode != 'report' && inputs.mode != 'test' }}
         run: |
           git config user.name "github-actions"
           git config user.email "github-actions@github.com"
-          git add last_signal.txt state.json || true
+          git add last_signal.txt state.json 2>/dev/null || true
           git diff --cached --quiet || git commit -m "Save last signal"
           git push
