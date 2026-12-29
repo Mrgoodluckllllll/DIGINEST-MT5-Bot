@@ -14,6 +14,7 @@ on:
           - report
           - force
           - charttest
+          - spreadtest
 
 permissions:
   contents: write
@@ -49,10 +50,10 @@ jobs:
         run: python main.py
 
       - name: Save memory
-        if: ${{ inputs.mode != 'report' && inputs.mode != 'test' && inputs.mode != 'charttest' }}
+        if: ${{ inputs.mode != 'report' && inputs.mode != 'test' && inputs.mode != 'charttest' && inputs.mode != 'spreadtest' }}
         run: |
           git config user.name "github-actions"
           git config user.email "github-actions@github.com"
-          git add last_signal.txt state.json 2>/dev/null || true
-          git diff --cached --quiet || git commit -m "Save last signal"
+          git add last_signal.txt state.json journal.jsonl 2>/dev/null || true
+          git diff --cached --quiet || git commit -m "Save last signal and journal"
           git push
