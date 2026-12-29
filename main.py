@@ -22,6 +22,16 @@ def send_telegram(message):
     urllib.request.urlopen(url, data=data, timeout=20)
     print("Telegram message sent")
 
+def log_journal(event, **data):
+    record = {"time_utc": datetime.now(timezone.utc).isoformat(), "event": event, **data}
+    print("JOURNAL " + json.dumps(record, default=str))
+    try:
+        with open("journal.jsonl", "a") as f:
+            f.write(json.dumps(record, default=str) + "\n")
+    except Exception:
+        pass
+    return record
+
 def send_telegram_photo(path, caption):
     boundary = "----DIGINEST" + uuid.uuid4().hex
     with open(path, "rb") as f:
@@ -375,17 +385,21 @@ if MODE == "report":
 
 print("ICT + SMC Gold bot start - D config Midpoint + M5")
 if MODE != "force" and cooldown_active():
+    log_journal("COOLDOWN_BLOCK")
     exit(print("Cooldown active"))
 if MODE != "force" and daily_limit_hit():
+    log_journal("DAILY_LIMIT_BLOCK")
     exit(print("Daily limit hit, bot rest till tomorrow"))
 
 for symbol in SYMBOLS:
     if MODE != "force" and not session_open(symbol):
+        log_journal("OUTSIDE_KILL_ZONE", symbol=symbol)
         print(symbol, "Outside kill zone, skip"); continue
     candles_all = get_candles(symbol)
     candle_age = (datetime.now(timezone.utc) - parse_time(candles_all[-1]["datetime"])).total_seconds() / 60
     print(symbol, "Last candle age mins:", round(candle_age, 1))
     if MODE != "force" and candle_age > 45:
+        log_journal("STALE_CANDLE_BLOCK", symbol=symbol, candle_age_mins=round(candle_age, 1))
         print(symbol, "BLOCK: stale candle"); continue
     candles_1h = resample(candles_all, 60)[:-1]
     candles = candles_all[-200:-1]
@@ -394,8 +408,10 @@ for symbol in SYMBOLS:
     setup = find_setup(candles)
     print(symbol, price, "H1 bias (info only):", bias, "Setup:", setup)
     if not setup:
+        log_journal("NO_SETUP", symbol=symbol, price=price, bias=bias)
         print(symbol, "NO TRADE: no sweep + CHoCH + FVG midpoint retrace"); continue
     if setup.get("watch"):
+        log_journal("WATCH", symbol=symbol, price=price, bias=bias, direction=setup["direction"], midpoint=round(setup["midpoint"], 2), zone=[round(setup["zone"][0], 2), round(setup["zone"][1], 2)], sweep=round(setup["sweep_level"], 2), choch=round(setup["choch"], 2), atr=round(setup["atr"], 2))
         watch_key = f"{setup['direction']}-{setup['choch']:.2f}-{setup['zone'][0]:.2f}-{setup['zone'][1]:.2f}"
         try:
             with open("state.json") as f:
@@ -415,6 +431,7 @@ for symbol in SYMBOLS:
         continue
     direction = setup["direction"]; atr = setup["atr"]
     if not m5_confirm(symbol, direction):
+        log_journal("M5_REJECT", symbol=symbol, price=price, bias=bias, direction=direction, midpoint=round(setup["midpoint"], 2), distance_to_midpoint=round(abs(price-setup["midpoint"]), 2), atr=round(atr, 2))
         print(symbol, "WAIT: M5 entry never confirm"); continue
     if direction == "BUY":
         sl = setup["extreme"] - atr * 0.2
@@ -425,15 +442,19 @@ for symbol in SYMBOLS:
         risk = sl - price
         tp1, tp2 = price - risk*1.5, price - risk*3
     if risk <= 0 or risk > atr * 2.5:
+        log_journal("RISK_BLOCK", symbol=symbol, price=price, direction=direction, risk=round(risk, 2), atr=round(atr, 2), sl=round(sl, 2))
         print(symbol, "BLOCK: risk no good", risk, "ATR", atr); continue
     blocked_news = news_block(symbol)
     if blocked_news:
+        log_journal("NEWS_BLOCK", symbol=symbol, price=price, direction=direction, news=blocked_news)
         print(symbol, "BLOCK: news", blocked_news); continue
     trade1 = place_trade(symbol, direction, sl, tp1)
     if isinstance(trade1, dict) and trade1.get("skipped"):
+        log_journal("TRADE_SKIPPED", symbol=symbol, price=price, direction=direction, reason=trade1.get("skipped"))
         print(symbol, "Trade skipped:", trade1.get("skipped")); continue
     trade2 = place_trade(symbol, direction, sl, tp2, allow_multiple=True)
     print(symbol, "Partial TP trades:", trade1, trade2)
+    log_journal("TRADE_PLACED", symbol=symbol, price=price, bias=bias, direction=direction, entry=round(price, 2), sl=round(sl, 2), tp1=round(tp1, 2), tp2=round(tp2, 2), risk=round(risk, 2), atr=round(atr, 2), midpoint=round(setup["midpoint"], 2), entry_slippage_from_midpoint=round(price-setup["midpoint"], 2), zone=[round(setup["zone"][0], 2), round(setup["zone"][1], 2)], sweep=round(setup["sweep_level"], 2), choch=round(setup["choch"], 2))
     send_telegram(f"🚨 ICT + SMC TRADE\n\nPair: {symbol}\nDirection: {direction}\nEntry: {price:.2f}\nSL: {sl:.2f}\nTP1: {tp1:.2f}\nTP2: {tp2:.2f}\n\nH1 Bias (info): {bias}\nLiquidity Sweep: {setup['sweep_level']:.2f} ✅\nCHoCH/MSS: {setup['choch']:.2f} ✅\nFVG Zone: {setup['zone'][0]:.2f} - {setup['zone'][1]:.2f} ✅\nFVG Midpoint: {setup['midpoint']:.2f} ✅\nM5 Confirm: ✅\nKill Zone: ✅\nNews: Clear ✅\nLot: 0.01 x2")
     try:
         send_telegram_photo(make_chart(candles, setup, price, sl, tp1, tp2), f"🚨 {direction} XAU/USD chart - Entry {price:.2f}, SL {sl:.2f}, TP1 {tp1:.2f}, TP2 {tp2:.2f}")
