@@ -77,30 +77,9 @@ def swings(c):
             lows.append((i, c[i]["low"]))
     return highs, lows
 
-def make_h1(candles):
-    groups, order = {}, []
-    for c in candles:
-        key = c["datetime"].replace(minute=0, second=0, microsecond=0)
-        if key not in groups:
-            groups[key] = {"datetime": key, "open": c["open"], "high": c["high"], "low": c["low"], "close": c["close"]}
-            order.append(key)
-        else:
-            groups[key]["high"] = max(groups[key]["high"], c["high"])
-            groups[key]["low"] = min(groups[key]["low"], c["low"])
-            groups[key]["close"] = c["close"]
-    return [groups[k] for k in order]
-
-def ema_bias_at(h1, h1_times, emas, dt):
-    idx = bisect.bisect_left(h1_times, dt.replace(minute=0, second=0, microsecond=0)) - 1
-    if idx < 50:
-        return None
-    return "BUY" if h1[idx]["close"] > emas[idx] else "SELL"
-
 def find_setup(c):
     a = atr(c); highs, lows = swings(c); price = c[-1]["close"]
-    range_high = max(x["high"] for x in c[-96:])
-    range_low = min(x["low"] for x in c[-96:])
-    midpoint = (range_high + range_low) / 2
+    midpoint = (max(x["high"] for x in c[-96:]) + min(x["low"] for x in c[-96:])) / 2
     for direction in ("BUY", "SELL"):
         buy = direction == "BUY"
         for s in range(max(5, len(c)-18), len(c)-2):
@@ -112,7 +91,9 @@ def find_setup(c):
             swept = c[s]["low"] < level and c[s]["close"] > level if buy else c[s]["high"] > level and c[s]["close"] < level
             if not swept:
                 continue
-            sweep_depth = level - c[s]["low"] if buy else c[s]["high"] - level
+            sweep_depth = level-c[s]["low"] if buy else c[s]["high"]-level
+            if sweep_depth < a*0.1:
+                continue
             fvg = disp = None
             for i in range(s+1, len(c)):
                 broke = c[i]["close"] > choch if buy else c[i]["close"] < choch
@@ -131,60 +112,60 @@ def find_setup(c):
                 continue
             if zone_low-a*0.3 <= price <= zone_high+a*0.3 and (price > extreme if buy else price < extreme):
                 zone_mid = (zone_low+zone_high)/2
-                return {"direction": direction, "atr": a, "extreme": extreme, "disp_age": len(c)-1-disp, "sweep_depth": sweep_depth, "premium_discount_ok": zone_mid < midpoint if buy else zone_mid > midpoint}
+                return {"direction": direction, "atr": a, "extreme": extreme, "zone": (zone_low, zone_high), "pd_ok": zone_mid < midpoint if buy else zone_mid > midpoint}
     return None
 
 headers, account_id = session()
 candles = get_candles(headers, account_id, "M15")
 m5 = get_candles(headers, account_id, "M5")
 m5_times = [c["datetime"] for c in m5]
-h1 = make_h1(candles)
-h1_times = [c["datetime"] for c in h1]
-emas, ema = [], None
-for c in h1:
-    ema = c["close"] if ema is None else c["close"]*(2/51) + ema*(1-2/51)
-    emas.append(ema)
 news = load_news()
 
-def simulate(premium_discount=False, ema_bias=False, fresh=False, sweep_quality=False):
+def simulate(pd=False, tp1_r=1.5, tp2_r=3, m15_confirm=False, midpoint_entry=False, tight_sl=False):
     trades, i = [], 200
     while i < len(candles)-1:
         lagos = candles[i]["datetime"] + timedelta(hours=1)
         mins = lagos.hour*60+lagos.minute
-        sess = "London" if 9*60 <= mins < 12*60 else "NewYork" if 14*60 <= mins < 17*60+30 else None
-        if lagos.weekday() >= 5 or not sess:
+        if lagos.weekday() >= 5 or not ((9*60 <= mins < 12*60) or (14*60 <= mins < 17*60+30)):
             i += 1; continue
         setup = find_setup(candles[i-199:i+1])
-        if not setup:
-            i += 1; continue
-        if premium_discount and not setup["premium_discount_ok"]:
-            i += 1; continue
-        if ema_bias and ema_bias_at(h1, h1_times, emas, candles[i]["datetime"]) != setup["direction"]:
-            i += 1; continue
-        if fresh and setup["disp_age"] > 6:
-            i += 1; continue
-        if sweep_quality and setup["sweep_depth"] < setup["atr"]*0.1:
+        if not setup or (pd and not setup["pd_ok"]):
             i += 1; continue
         if any(abs((candles[i]["datetime"]-n).total_seconds()) <= 1800 for n in news):
             i += 1; continue
         if not m5_confirm(m5, m5_times, candles[i]["datetime"], setup["direction"]):
             i += 1; continue
-        entry, buy = candles[i]["close"], setup["direction"] == "BUY"
-        sl = setup["extreme"]-setup["atr"]*0.2 if buy else setup["extreme"]+setup["atr"]*0.2
+        buy = setup["direction"] == "BUY"
+        zone_low, zone_high = setup["zone"]
+        zone_mid = (zone_low+zone_high)/2
+        if m15_confirm:
+            confirmed = candles[i]["close"] > zone_high and candles[i]["close"] > candles[i]["open"] if buy else candles[i]["close"] < zone_low and candles[i]["close"] < candles[i]["open"]
+            if not confirmed:
+                i += 1; continue
+        if midpoint_entry:
+            if not (candles[i]["low"] <= zone_mid <= candles[i]["high"]):
+                i += 1; continue
+            entry = zone_mid
+        else:
+            entry = candles[i]["close"]
+        if tight_sl:
+            sl = zone_low-setup["atr"]*0.2 if buy else zone_high+setup["atr"]*0.2
+        else:
+            sl = setup["extreme"]-setup["atr"]*0.2 if buy else setup["extreme"]+setup["atr"]*0.2
         risk = entry-sl if buy else sl-entry
         if risk <= 0 or risk > setup["atr"]*2.5:
             i += 1; continue
-        tp1 = entry+risk*1.5 if buy else entry-risk*1.5
-        tp2 = entry+risk*3 if buy else entry-risk*3
+        tp1 = entry+risk*tp1_r if buy else entry-risk*tp1_r
+        tp2 = entry+risk*tp2_r if buy else entry-risk*tp2_r
         result, exit_i, hit_tp1, r = "OPEN", i, False, 0
         for j in range(i+1, min(len(candles), i+96)):
             h, l = candles[j]["high"], candles[j]["low"]
             if (l <= sl if buy else h >= sl):
                 result, exit_i = ("TP1_THEN_SL" if hit_tp1 else "SL"), j
-                r = 0.25 if hit_tp1 else -1
+                r = (tp1_r-1)/2 if hit_tp1 else -1
                 break
             if (h >= tp2 if buy else l <= tp2):
-                result, exit_i, r = "TP2", j, 2.25
+                result, exit_i, r = "TP2", j, (tp1_r+tp2_r)/2
                 break
             if (h >= tp1 if buy else l <= tp1):
                 hit_tp1 = True
@@ -200,15 +181,15 @@ def summary(name, trades):
     return f"{name}: {len(trades)} trades, {wins}W/{losses}L, {rate:.1f}%, {total:+.2f}R"
 
 lines = [
-    summary("A FVG only base", simulate()),
-    summary("B Premium/Discount", simulate(premium_discount=True)),
-    summary("C H1 EMA50 bias", simulate(ema_bias=True)),
-    summary("D Fresh <=6 candles", simulate(fresh=True)),
-    summary("E Sweep quality", simulate(sweep_quality=True)),
-    summary("F All combined", simulate(True, True, True, True)),
-    summary("G PD + Fresh", simulate(premium_discount=True, fresh=True)),
-    summary("H EMA + Fresh", simulate(ema_bias=True, fresh=True)),
+    summary("A Sweep quality", simulate()),
+    summary("B Sweep + PD", simulate(pd=True)),
+    summary("C B + 1/2R", simulate(pd=True, tp1_r=1, tp2_r=2)),
+    summary("D M15 confirm", simulate(m15_confirm=True)),
+    summary("E Midpoint entry", simulate(midpoint_entry=True)),
+    summary("F Tight SL zone", simulate(tight_sl=True)),
+    summary("G B + Tight SL", simulate(pd=True, tight_sl=True)),
+    summary("H B + Midpoint + Tight", simulate(pd=True, midpoint_entry=True, tight_sl=True)),
 ]
-msg = f"🔍 DIAGNOSTIC V3\nPeriod: {candles[0]['datetime'].date()} to {candles[-1]['datetime'].date()}\n\n" + "\n".join(lines)
+msg = f"🔍 DIAGNOSTIC V4 ENTRY\nPeriod: {candles[0]['datetime'].date()} to {candles[-1]['datetime'].date()}\n\n" + "\n".join(lines)
 print(msg)
 send_telegram(msg)
