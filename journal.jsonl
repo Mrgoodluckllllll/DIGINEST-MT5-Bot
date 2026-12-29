@@ -11,3 +11,4 @@
 {"time_utc": "2026-12-29T15:46:19.821798+00:00", "event": "NO_SETUP", "symbol": "XAU/USD", "price": 3561.82, "bias": null}
 {"time_utc": "2026-12-29T16:01:20.498810+00:00", "event": "NO_SETUP", "symbol": "XAU/USD", "price": 3563.7, "bias": "SELL"}
 {"time_utc": "2026-12-29T16:16:22.364854+00:00", "event": "NO_SETUP", "symbol": "XAU/USD", "price": 3561.69, "bias": "SELL"}
+{"time_utc": "2026-12-29T16:31:38.836588+00:00", "event": "OUTSIDE_KILL_ZONE", "symbol": "XAU/USD"}
