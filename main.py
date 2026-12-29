@@ -1,4 +1,4 @@
-import os
+ import os
 import json
 import sys
 import traceback
@@ -15,6 +15,7 @@ MT5_SERVER = os.environ["MT5_SERVER"].strip()
 CHAT_ID = "8896025838"
 MODE = os.environ.get("MODE", "trade").strip().lower()
 SYMBOLS = ["XAU/USD"]
+MAX_SPREAD = float(os.environ.get("MAX_SPREAD", "0.60"))
 
 def send_telegram(message):
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
@@ -112,6 +113,41 @@ def get_positions(headers, account_id):
     if isinstance(positions, dict):
         positions = positions.get("positions", [])
     return positions
+
+def find_bid_ask(data):
+    if isinstance(data, dict):
+        bid = data.get("bid") or data.get("Bid") or data.get("bidPrice")
+        ask = data.get("ask") or data.get("Ask") or data.get("askPrice")
+        if bid is not None and ask is not None:
+            try:
+                return float(bid), float(ask)
+            except Exception:
+                pass
+        for value in data.values():
+            found = find_bid_ask(value)
+            if found:
+                return found
+    if isinstance(data, list):
+        for item in data:
+            found = find_bid_ask(item)
+            if found:
+                return found
+    return None
+
+def get_spread(symbol):
+    headers, account_id = tickerall_session()
+    clean = symbol.replace("/", "")
+    for path in [f"quote?symbol={clean}", f"quotes?symbol={clean}", f"price?symbol={clean}", f"ticker?symbol={clean}", f"symbols/{clean}", f"market?symbol={clean}"]:
+        try:
+            data = tickerall_get(headers, account_id, path)
+            found = find_bid_ask(data)
+            print("Spread probe", path, data)
+            if found:
+                bid, ask = found
+                return round(abs(ask-bid), 3), bid, ask
+        except Exception as e:
+            print("Spread probe fail", path, e)
+    return None, None, None
 
 def session_open(symbol):
     lagos = datetime.now(timezone.utc) + timedelta(hours=1)
@@ -343,7 +379,7 @@ def find_setup(c):
             midpoint = (zone_low + zone_high) / 2
             in_zone = zone_low - atr*0.3 <= price <= zone_high + atr*0.3
             at_midpoint = float(c[-1]["low"]) <= midpoint <= float(c[-1]["high"]) or abs(price - midpoint) <= atr * 0.15
-            candidate = {"direction": direction, "atr": atr, "extreme": extreme, "zone": (zone_low, zone_high), "midpoint": midpoint, "sweep_level": level, "choch": choch}
+            candidate = {"direction": direction, "atr": atr, "extreme": extreme, "zone": (zone_low, zone_high), "midpoint": midpoint, "sweep_level": level, "choch": choch, "disp_age": len(c) - 1 - disp}
             if in_zone and at_midpoint:
                 return candidate
             waiting = price > midpoint if buy else price < midpoint
@@ -362,6 +398,11 @@ def m5_confirm(symbol, direction):
     except Exception as e:
         print("M5 check fail, BLOCK for safety:", e)
         return False
+
+if MODE == "spreadtest":
+    print("Spread result:", get_spread(SYMBOLS[0]))
+    print("SPREAD TEST DONE")
+    exit()
 
 if MODE == "charttest":
     candles_all = get_candles(SYMBOLS[0])
@@ -411,22 +452,13 @@ for symbol in SYMBOLS:
         log_journal("NO_SETUP", symbol=symbol, price=price, bias=bias)
         print(symbol, "NO TRADE: no sweep + CHoCH + FVG midpoint retrace"); continue
     if setup.get("watch"):
-        log_journal("WATCH", symbol=symbol, price=price, bias=bias, direction=setup["direction"], midpoint=round(setup["midpoint"], 2), zone=[round(setup["zone"][0], 2), round(setup["zone"][1], 2)], sweep=round(setup["sweep_level"], 2), choch=round(setup["choch"], 2), atr=round(setup["atr"], 2))
-        watch_key = f"{setup['direction']}-{setup['choch']:.2f}-{setup['zone'][0]:.2f}-{setup['zone'][1]:.2f}"
-        try:
-            with open("state.json") as f:
-                state = json.load(f)
-        except Exception:
-            state = {}
-        if state.get("last_watch") != watch_key:
+        log_journal("WATCH", symbol=symbol, price=price, bias=bias, direction=setup["direction"], midpoint=round(setup["midpoint"], 2), zone=[round(setup["zone"][0], 2), round(setup["zone"][1], 2)], sweep=round(setup["sweep_level"], 2), choch=round(setup["choch"], 2), atr=round(setup["atr"], 2), disp_age=setup.get("disp_age"))
+        if setup.get("disp_age", 99) <= 1:
             send_telegram(f"👀 WATCH - NO TRADE YET\n\nPair: {symbol}\nPossible: {setup['direction']}\nPrice: {price:.2f}\nH1 Bias (info): {bias}\nLiquidity Sweep: {setup['sweep_level']:.2f} ✅\nCHoCH/MSS: {setup['choch']:.2f} ✅\nWaiting retrace to FVG midpoint: {setup['midpoint']:.2f}\nFVG Zone: {setup['zone'][0]:.2f} - {setup['zone'][1]:.2f}\n\nBot go only enter for midpoint + M5 confirm.")
             try:
                 send_telegram_photo(make_chart(candles, setup, price), f"👀 {setup['direction']} WATCH chart - waiting midpoint {setup['midpoint']:.2f}")
             except Exception as e:
                 print("Chart send fail:", e)
-            state["last_watch"] = watch_key
-            with open("state.json", "w") as f:
-                json.dump(state, f)
         print(symbol, "WATCH:", setup)
         continue
     direction = setup["direction"]; atr = setup["atr"]
@@ -448,14 +480,20 @@ for symbol in SYMBOLS:
     if blocked_news:
         log_journal("NEWS_BLOCK", symbol=symbol, price=price, direction=direction, news=blocked_news)
         print(symbol, "BLOCK: news", blocked_news); continue
+    spread, bid, ask = get_spread(symbol)
+    if spread is None:
+        log_journal("SPREAD_UNKNOWN", symbol=symbol, price=price, direction=direction)
+    elif spread > MAX_SPREAD:
+        log_journal("SPREAD_BLOCK", symbol=symbol, price=price, direction=direction, spread=spread, bid=bid, ask=ask, max_spread=MAX_SPREAD)
+        print(symbol, "BLOCK: spread too wide", spread); continue
     trade1 = place_trade(symbol, direction, sl, tp1)
     if isinstance(trade1, dict) and trade1.get("skipped"):
         log_journal("TRADE_SKIPPED", symbol=symbol, price=price, direction=direction, reason=trade1.get("skipped"))
         print(symbol, "Trade skipped:", trade1.get("skipped")); continue
     trade2 = place_trade(symbol, direction, sl, tp2, allow_multiple=True)
     print(symbol, "Partial TP trades:", trade1, trade2)
-    log_journal("TRADE_PLACED", symbol=symbol, price=price, bias=bias, direction=direction, entry=round(price, 2), sl=round(sl, 2), tp1=round(tp1, 2), tp2=round(tp2, 2), risk=round(risk, 2), atr=round(atr, 2), midpoint=round(setup["midpoint"], 2), entry_slippage_from_midpoint=round(price-setup["midpoint"], 2), zone=[round(setup["zone"][0], 2), round(setup["zone"][1], 2)], sweep=round(setup["sweep_level"], 2), choch=round(setup["choch"], 2))
-    send_telegram(f"🚨 ICT + SMC TRADE\n\nPair: {symbol}\nDirection: {direction}\nEntry: {price:.2f}\nSL: {sl:.2f}\nTP1: {tp1:.2f}\nTP2: {tp2:.2f}\n\nH1 Bias (info): {bias}\nLiquidity Sweep: {setup['sweep_level']:.2f} ✅\nCHoCH/MSS: {setup['choch']:.2f} ✅\nFVG Zone: {setup['zone'][0]:.2f} - {setup['zone'][1]:.2f} ✅\nFVG Midpoint: {setup['midpoint']:.2f} ✅\nM5 Confirm: ✅\nKill Zone: ✅\nNews: Clear ✅\nLot: 0.01 x2")
+    log_journal("TRADE_PLACED", symbol=symbol, price=price, bias=bias, direction=direction, entry=round(price, 2), sl=round(sl, 2), tp1=round(tp1, 2), tp2=round(tp2, 2), risk=round(risk, 2), atr=round(atr, 2), spread=spread, midpoint=round(setup["midpoint"], 2), entry_slippage_from_midpoint=round(price-setup["midpoint"], 2), zone=[round(setup["zone"][0], 2), round(setup["zone"][1], 2)], sweep=round(setup["sweep_level"], 2), choch=round(setup["choch"], 2))
+    send_telegram(f"🚨 ICT + SMC TRADE\n\nPair: {symbol}\nDirection: {direction}\nEntry: {price:.2f}\nSL: {sl:.2f}\nTP1: {tp1:.2f}\nTP2: {tp2:.2f}\nSpread: {spread}\n\nH1 Bias (info): {bias}\nLiquidity Sweep: {setup['sweep_level']:.2f} ✅\nCHoCH/MSS: {setup['choch']:.2f} ✅\nFVG Zone: {setup['zone'][0]:.2f} - {setup['zone'][1]:.2f} ✅\nFVG Midpoint: {setup['midpoint']:.2f} ✅\nM5 Confirm: ✅\nKill Zone: ✅\nNews: Clear ✅\nLot: 0.01 x2")
     try:
         send_telegram_photo(make_chart(candles, setup, price, sl, tp1, tp2), f"🚨 {direction} XAU/USD chart - Entry {price:.2f}, SL {sl:.2f}, TP1 {tp1:.2f}, TP2 {tp2:.2f}")
     except Exception as e:
