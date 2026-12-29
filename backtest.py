@@ -8,7 +8,7 @@ MT5_SERVER = os.environ["MT5_SERVER"].strip()
 BOT_TOKEN = os.environ["BOT_TOKEN"].strip()
 CHAT_ID = "8896025838"
 SYMBOL = "XAUUSD"
-HOURS = int(os.environ.get("BACKTEST_HOURS", "2160"))
+HOURS = int(os.environ.get("BACKTEST_HOURS", "8760"))
 
 def send_telegram(message):
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
@@ -29,8 +29,8 @@ def session():
         data = json.loads(r.read().decode())
     return headers, data["accountId"]
 
-def get_candles(headers, account_id, timeframe="M15"):
-    params = urllib.parse.urlencode({"symbol": SYMBOL, "timeframe": timeframe, "hours": HOURS})
+def get_candles(headers, account_id, timeframe="M15", hours=None):
+    params = urllib.parse.urlencode({"symbol": SYMBOL, "timeframe": timeframe, "hours": hours or HOURS})
     req = urllib.request.Request(f"https://api.tickerall.com/v1/accounts/{account_id}/candles?{params}", headers=headers)
     with urllib.request.urlopen(req, timeout=60) as r:
         data = json.loads(r.read().decode())
@@ -40,7 +40,7 @@ def get_candles(headers, account_id, timeframe="M15"):
         dt = parse_time(c.get("timestamp") or c.get("time") or c.get("datetime") or c.get("openTime"))
         candles.append({"datetime": dt, "open": float(c["open"]), "high": float(c["high"]), "low": float(c["low"]), "close": float(c["close"])})
     candles.sort(key=lambda x: x["datetime"])
-    print(timeframe, len(candles))
+    print(timeframe, len(candles), candles[0]["datetime"], "to", candles[-1]["datetime"])
     return candles
 
 def load_news():
@@ -53,6 +53,8 @@ def load_news():
         return []
 
 def m5_confirm(m5, times, dt, direction):
+    if not times or dt < times[0]:
+        return True
     idx = bisect.bisect_left(times, dt) - 1
     if idx < 3:
         return False
@@ -116,8 +118,8 @@ def find_setup(c):
     return None
 
 headers, account_id = session()
-candles = get_candles(headers, account_id, "M15")
-m5 = get_candles(headers, account_id, "M5")
+candles = get_candles(headers, account_id, "M15", HOURS)
+m5 = get_candles(headers, account_id, "M5", min(HOURS, 4320))
 m5_times = [c["datetime"] for c in m5]
 news = load_news()
 
@@ -148,10 +150,7 @@ def simulate(pd=False, tp1_r=1.5, tp2_r=3, m15_confirm=False, midpoint_entry=Fal
             entry = zone_mid
         else:
             entry = candles[i]["close"]
-        if tight_sl:
-            sl = zone_low-setup["atr"]*0.2 if buy else zone_high+setup["atr"]*0.2
-        else:
-            sl = setup["extreme"]-setup["atr"]*0.2 if buy else setup["extreme"]+setup["atr"]*0.2
+        sl = zone_low-setup["atr"]*0.2 if tight_sl and buy else zone_high+setup["atr"]*0.2 if tight_sl else setup["extreme"]-setup["atr"]*0.2 if buy else setup["extreme"]+setup["atr"]*0.2
         risk = entry-sl if buy else sl-entry
         if risk <= 0 or risk > setup["atr"]*2.5:
             i += 1; continue
@@ -189,7 +188,10 @@ lines = [
     summary("F Tight SL zone", simulate(tight_sl=True)),
     summary("G B + Tight SL", simulate(pd=True, tight_sl=True)),
     summary("H B + Midpoint + Tight", simulate(pd=True, midpoint_entry=True, tight_sl=True)),
+    summary("I Midpoint + PD", simulate(pd=True, midpoint_entry=True)),
+    summary("J Midpoint + 1/2R", simulate(midpoint_entry=True, tp1_r=1, tp2_r=2)),
 ]
-msg = f"🔍 DIAGNOSTIC V4 ENTRY\nPeriod: {candles[0]['datetime'].date()} to {candles[-1]['datetime'].date()}\n\n" + "\n".join(lines)
+msg = f"🔍 DIAGNOSTIC V4 ENTRY\nPeriod: {candles[0]['datetime'].date()} to {candles[-1]['datetime'].date()}\nM5 from: {m5[0]['datetime'].date()}\n\n" + "\n".join(lines)
 print(msg)
 send_telegram(msg)
+   
