@@ -13,6 +13,7 @@ on:
           - test
           - report
           - force
+          - charttest
 
 permissions:
   contents: write
@@ -48,7 +49,7 @@ jobs:
         run: python main.py
 
       - name: Save memory
-        if: ${{ inputs.mode != 'report' && inputs.mode != 'test' }}
+        if: ${{ inputs.mode != 'report' && inputs.mode != 'test' && inputs.mode != 'charttest' }}
         run: |
           git config user.name "github-actions"
           git config user.email "github-actions@github.com"
