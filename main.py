@@ -328,14 +328,6 @@ def find_setup(c, bias):
             est_sl = extreme - atr * 0.2 if buy else extreme + atr * 0.2
             if abs(est_entry - est_sl) > atr * 2.5:
                 continue
-            range_high = max(float(x["high"]) for x in c[-60:])
-            range_low = min(float(x["low"]) for x in c[-60:])
-            midpoint = (range_high + range_low) / 2
-            zone_mid = (zone_low + zone_high) / 2
-            if buy and zone_mid > midpoint:
-                continue
-            if not buy and zone_mid < midpoint:
-                continue
             in_zone = zone_low - atr*0.3 <= price <= zone_high + atr*0.3
             valid = price > extreme if buy else price < extreme
             if not valid:
@@ -420,9 +412,6 @@ for symbol in SYMBOLS:
                 json.dump(state, f)
         print(symbol, "WATCH:", setup)
         continue
-    if bias is None:
-        print(symbol, "WAIT: H1 bias no clear, no trade")
-        continue
     direction = setup["direction"]; atr = setup["atr"]
     if not m5_confirm(symbol, direction):
         print(symbol, "WAIT: M5 entry never confirm"); continue
@@ -456,3 +445,4 @@ for symbol in SYMBOLS:
     except Exception as e:
         print("Chart send fail:", e)
     break
+
