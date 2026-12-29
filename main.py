@@ -464,37 +464,49 @@ for symbol in SYMBOLS:
     if not m5_confirm(symbol, direction):
         log_journal("M5_REJECT", symbol=symbol, price=price, bias=bias, direction=direction, midpoint=round(setup["midpoint"], 2), distance_to_midpoint=round(abs(price-setup["midpoint"]), 2), atr=round(atr, 2))
         print(symbol, "WAIT: M5 entry never confirm"); continue
-    if direction == "BUY":
-        sl = setup["extreme"] - atr * 0.2
-        risk = price - sl
-        tp1, tp2 = price + risk*1.5, price + risk*3
-    else:
-        sl = setup["extreme"] + atr * 0.2
-        risk = sl - price
-        tp1, tp2 = price - risk*1.5, price - risk*3
-    if risk <= 0 or risk > atr * 2.5:
-        log_journal("RISK_BLOCK", symbol=symbol, price=price, direction=direction, risk=round(risk, 2), atr=round(atr, 2), sl=round(sl, 2))
-        print(symbol, "BLOCK: risk no good", risk, "ATR", atr); continue
     blocked_news = news_block(symbol)
     if blocked_news:
         log_journal("NEWS_BLOCK", symbol=symbol, price=price, direction=direction, news=blocked_news)
         print(symbol, "BLOCK: news", blocked_news); continue
     spread, bid, ask = get_spread(symbol)
     if spread is None:
-        log_journal("SPREAD_UNKNOWN", symbol=symbol, price=price, direction=direction)
-    elif spread > MAX_SPREAD:
+        log_journal("SPREAD_UNKNOWN_BLOCK", symbol=symbol, price=price, direction=direction)
+        print(symbol, "BLOCK: spread unknown"); continue
+    if spread > MAX_SPREAD:
         log_journal("SPREAD_BLOCK", symbol=symbol, price=price, direction=direction, spread=spread, bid=bid, ask=ask, max_spread=MAX_SPREAD)
         print(symbol, "BLOCK: spread too wide", spread); continue
+    entry = ask if direction == "BUY" else bid
+    if direction == "BUY":
+        sl = setup["extreme"] - atr * 0.2
+        risk = entry - sl
+        tp1, tp2 = entry + risk*1.5, entry + risk*3
+    else:
+        sl = setup["extreme"] + atr * 0.2
+        risk = sl - entry
+        tp1, tp2 = entry - risk*1.5, entry - risk*3
+    if risk <= 0 or risk > atr * 2.5:
+        log_journal("RISK_BLOCK", symbol=symbol, price=price, entry=entry, direction=direction, risk=round(risk, 2), atr=round(atr, 2), sl=round(sl, 2))
+        print(symbol, "BLOCK: risk no good", risk, "ATR", atr); continue
     trade1 = place_trade(symbol, direction, sl, tp1)
     if isinstance(trade1, dict) and trade1.get("skipped"):
         log_journal("TRADE_SKIPPED", symbol=symbol, price=price, direction=direction, reason=trade1.get("skipped"))
         print(symbol, "Trade skipped:", trade1.get("skipped")); continue
-    trade2 = place_trade(symbol, direction, sl, tp2, allow_multiple=True)
-    print(symbol, "Partial TP trades:", trade1, trade2)
-    log_journal("TRADE_PLACED", symbol=symbol, price=price, bias=bias, direction=direction, entry=round(price, 2), sl=round(sl, 2), tp1=round(tp1, 2), tp2=round(tp2, 2), risk=round(risk, 2), atr=round(atr, 2), spread=spread, midpoint=round(setup["midpoint"], 2), entry_slippage_from_midpoint=round(price-setup["midpoint"], 2), zone=[round(setup["zone"][0], 2), round(setup["zone"][1], 2)], sweep=round(setup["sweep_level"], 2), choch=round(setup["choch"], 2))
-    send_telegram(f"🚨 ICT + SMC TRADE\n\nPair: {symbol}\nDirection: {direction}\nEntry: {price:.2f}\nSL: {sl:.2f}\nTP1: {tp1:.2f}\nTP2: {tp2:.2f}\nSpread: {spread}\n\nH1 Bias (info): {bias}\nLiquidity Sweep: {setup['sweep_level']:.2f} ✅\nCHoCH/MSS: {setup['choch']:.2f} ✅\nFVG Zone: {setup['zone'][0]:.2f} - {setup['zone'][1]:.2f} ✅\nFVG Midpoint: {setup['midpoint']:.2f} ✅\nM5 Confirm: ✅\nKill Zone: ✅\nNews: Clear ✅\nLot: 0.01 x2")
+    trade2_ok = True
     try:
-        send_telegram_photo(make_chart(candles, setup, price, sl, tp1, tp2), f"🚨 {direction} XAU/USD chart - Entry {price:.2f}, SL {sl:.2f}, TP1 {tp1:.2f}, TP2 {tp2:.2f}")
+        trade2 = place_trade(symbol, direction, sl, tp2, allow_multiple=True)
+        if isinstance(trade2, dict) and trade2.get("skipped"):
+            trade2_ok = False
+    except Exception as e:
+        trade2 = {"error": str(e)}
+        trade2_ok = False
+    print(symbol, "Partial TP trades:", trade1, trade2)
+    log_journal("TRADE_PLACED", symbol=symbol, price=price, bias=bias, direction=direction, entry=round(entry, 2), bid=bid, ask=ask, sl=round(sl, 2), tp1=round(tp1, 2), tp2=round(tp2, 2), risk=round(risk, 2), atr=round(atr, 2), spread=spread, midpoint=round(setup["midpoint"], 2), entry_slippage_from_midpoint=round(entry-setup["midpoint"], 2), zone=[round(setup["zone"][0], 2), round(setup["zone"][1], 2)], sweep=round(setup["sweep_level"], 2), choch=round(setup["choch"], 2), trade2_ok=trade2_ok)
+    warning = "" if trade2_ok else "\n\n⚠️ WARNING: TP2 leg fail, only TP1 leg dey open. Check MT5."
+    if not trade2_ok:
+        log_journal("TP2_LEG_FAIL", symbol=symbol, direction=direction, trade2=str(trade2))
+    send_telegram(f"🚨 ICT + SMC TRADE\n\nPair: {symbol}\nDirection: {direction}\nEntry: {entry:.2f}\nSL: {sl:.2f}\nTP1: {tp1:.2f}\nTP2: {tp2:.2f}\nSpread: {spread}\n\nH1 Bias (info): {bias}\nLiquidity Sweep: {setup['sweep_level']:.2f} ✅\nCHoCH/MSS: {setup['choch']:.2f} ✅\nFVG Zone: {setup['zone'][0]:.2f} - {setup['zone'][1]:.2f} ✅\nFVG Midpoint: {setup['midpoint']:.2f} ✅\nM5 Confirm: ✅\nKill Zone: ✅\nNews: Clear ✅\nLot: 0.01 x2{warning}")
+    try:
+        send_telegram_photo(make_chart(candles, setup, entry, sl, tp1, tp2), f"🚨 {direction} XAU/USD chart - Entry {entry:.2f}, SL {sl:.2f}, TP1 {tp1:.2f}, TP2 {tp2:.2f}")
     except Exception as e:
         print("Chart send fail:", e)
     break
