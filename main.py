@@ -346,6 +346,15 @@ def m5_confirm(symbol, direction):
         print("M5 check fail, use M15 only:", e)
         return True
 
+if MODE == "charttest":
+    candles_all = get_candles(SYMBOLS[0])
+    candles = candles_all[-200:-1]
+    price = float(candles_all[-1]["close"])
+    setup = {"direction": "TEST", "zone": (price - 2, price + 2), "sweep_level": min(float(c["low"]) for c in candles[-40:]), "choch": max(float(c["high"]) for c in candles[-40:])}
+    send_telegram_photo(make_chart(candles, setup, price), f"🧪 CHART TEST - XAU/USD price {price:.2f}. No trade, na test only.")
+    print("CHART TEST DONE")
+    exit()
+
 if MODE == "test":
     for symbol in SYMBOLS:
         get_candles(symbol)
@@ -430,4 +439,4 @@ for symbol in SYMBOLS:
     except Exception as e:
         print("Chart send fail:", e)
     break
-
+      
