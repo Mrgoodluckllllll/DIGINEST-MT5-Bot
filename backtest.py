@@ -8,7 +8,7 @@ MT5_SERVER = os.environ["MT5_SERVER"].strip()
 BOT_TOKEN = os.environ["BOT_TOKEN"].strip()
 CHAT_ID = "8896025838"
 SYMBOL = "XAUUSD"
-HOURS = int(os.environ.get("BACKTEST_HOURS", "720"))  # 30 days default because M5 plenty
+HOURS = int(os.environ.get("BACKTEST_HOURS", "2160"))
 
 def send_telegram(message):
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
@@ -41,7 +41,7 @@ def get_candles(headers, account_id, timeframe="M15"):
         dt = parse_time(c.get("timestamp") or c.get("time") or c.get("datetime") or c.get("openTime"))
         candles.append({"datetime": dt, "open": float(c["open"]), "high": float(c["high"]), "low": float(c["low"]), "close": float(c["close"])})
     candles.sort(key=lambda x: x["datetime"])
-    print(timeframe, "candles:", len(candles), candles[0]["datetime"], "to", candles[-1]["datetime"])
+    print(timeframe, "candles:", len(candles))
     return candles
 
 def load_news():
@@ -49,18 +49,16 @@ def load_news():
         req = urllib.request.Request("https://nfs.faireconomy.media/ff_calendar_thisweek.json", headers={"User-Agent": "Mozilla/5.0"})
         with urllib.request.urlopen(req, timeout=20) as r:
             events = json.loads(r.read().decode())
-        news = [parse_time(e["date"]) for e in events if e.get("impact") == "High" and e.get("country") == "USD"]
-        print("High USD news this week:", len(news))
-        return news
+        return [parse_time(e["date"]) for e in events if e.get("impact") == "High" and e.get("country") == "USD"]
     except Exception as e:
-        print("News load fail:", e)
+        print("News fail:", e)
         return []
 
 def news_blocked(dt, news):
-    return any(abs((dt - n).total_seconds()) <= 1800 for n in news)
+    return any(abs((dt-n).total_seconds()) <= 1800 for n in news)
 
-def m5_confirm(m5, m5_times, dt, direction):
-    idx = bisect.bisect_left(m5_times, dt) - 1
+def m5_confirm(m5, times, dt, direction):
+    idx = bisect.bisect_left(times, dt) - 1
     if idx < 3:
         return False
     last = m5[idx]
@@ -72,7 +70,7 @@ def atr(c, period=14):
     ranges = [max(c[i]["high"]-c[i]["low"], abs(c[i]["high"]-c[i-1]["close"]), abs(c[i]["low"]-c[i-1]["close"])) for i in range(1, len(c))]
     value = sum(ranges[:period]) / period
     for x in ranges[period:]:
-        value = (value * (period-1) + x) / period
+        value = (value*(period-1)+x)/period
     return value
 
 def swings(c):
@@ -84,10 +82,35 @@ def swings(c):
             lows.append((i, c[i]["low"]))
     return highs, lows
 
+def make_h1(candles):
+    groups, order = {}, []
+    for c in candles:
+        key = c["datetime"].replace(minute=0, second=0, microsecond=0)
+        if key not in groups:
+            groups[key] = {"datetime": key, "open": c["open"], "high": c["high"], "low": c["low"], "close": c["close"]}
+            order.append(key)
+        else:
+            groups[key]["high"] = max(groups[key]["high"], c["high"])
+            groups[key]["low"] = min(groups[key]["low"], c["low"])
+            groups[key]["close"] = c["close"]
+    return [groups[k] for k in order]
+
+def h1_bias_at(h1, h1_times, dt):
+    idx = bisect.bisect_left(h1_times, dt.replace(minute=0, second=0, microsecond=0))
+    data = h1[max(0, idx-100):idx]
+    if len(data) < 20:
+        return None
+    highs, lows = swings(data)
+    if len(highs) < 2 or len(lows) < 2:
+        return None
+    if highs[-1][1] > highs[-2][1] and lows[-1][1] > lows[-2][1]:
+        return "BUY"
+    if highs[-1][1] < highs[-2][1] and lows[-1][1] < lows[-2][1]:
+        return "SELL"
+    return None
+
 def find_setup(c):
-    a = atr(c)
-    highs, lows = swings(c)
-    price = c[-1]["close"]
+    a = atr(c); highs, lows = swings(c); price = c[-1]["close"]
     for direction in ("BUY", "SELL"):
         buy = direction == "BUY"
         for s in range(max(5, len(c)-18), len(c)-2):
@@ -105,92 +128,83 @@ def find_setup(c):
                 gap = c[i]["low"] > c[i-2]["high"] if buy else c[i]["high"] < c[i-2]["low"]
                 if broke and gap:
                     fvg = (c[i-2]["high"], c[i]["low"]) if buy else (c[i]["high"], c[i-2]["low"])
-                    disp = i
-                    break
+                    disp = i; break
             if not fvg:
                 continue
             zone_low, zone_high = min(fvg), max(fvg)
             for j in range(disp-1, s-1, -1):
                 if (c[j]["close"] < c[j]["open"]) == buy:
-                    zone_low = min(zone_low, c[j]["low"])
-                    zone_high = max(zone_high, c[j]["high"])
-                    break
-            if zone_high - zone_low > a * 1.5:
+                    zone_low = min(zone_low, c[j]["low"]); zone_high = max(zone_high, c[j]["high"]); break
+            if zone_high-zone_low > a*1.5:
                 zone_low, zone_high = min(fvg), max(fvg)
             extreme = min(x["low"] for x in c[s:disp+1]) if buy else max(x["high"] for x in c[s:disp+1])
             est_entry = zone_high if buy else zone_low
-            est_sl = extreme - a*0.2 if buy else extreme + a*0.2
+            est_sl = extreme-a*0.2 if buy else extreme+a*0.2
             if abs(est_entry-est_sl) > a*2.5:
                 continue
-            if zone_low - a*0.3 <= price <= zone_high + a*0.3 and (price > extreme if buy else price < extreme):
+            if zone_low-a*0.3 <= price <= zone_high+a*0.3 and (price > extreme if buy else price < extreme):
                 return {"direction": direction, "atr": a, "extreme": extreme}
     return None
 
 headers, account_id = session()
 candles = get_candles(headers, account_id, "M15")
-m5_candles = get_candles(headers, account_id, "M5")
-m5_times = [c["datetime"] for c in m5_candles]
+m5 = get_candles(headers, account_id, "M5")
+m5_times = [c["datetime"] for c in m5]
+h1 = make_h1(candles)
+h1_times = [c["datetime"] for c in h1]
 news = load_news()
 
-trades = []
-i = 200
-while i < len(candles) - 1:
-    lagos = candles[i]["datetime"] + timedelta(hours=1)
-    mins = lagos.hour*60 + lagos.minute
-    in_killzone = (9*60 <= mins < 12*60) or (14*60 <= mins < 17*60+30)
-    if lagos.weekday() >= 5 or not in_killzone:
-        i += 1
-        continue
-    setup = find_setup(candles[i-199:i+1])
-    if not setup:
-        i += 1
-        continue
-    if news_blocked(candles[i]["datetime"], news):
-        print("NEWS BLOCK", candles[i]["datetime"])
-        i += 1
-        continue
-    if not m5_confirm(m5_candles, m5_times, candles[i]["datetime"], setup["direction"]):
-        i += 1
-        continue
-    entry = candles[i]["close"]
-    buy = setup["direction"] == "BUY"
-    sl = setup["extreme"] - setup["atr"]*0.2 if buy else setup["extreme"] + setup["atr"]*0.2
-    risk = entry-sl if buy else sl-entry
-    if risk <= 0 or risk > setup["atr"]*2.5:
-        i += 1
-        continue
-    tp1 = entry + risk*1.5 if buy else entry - risk*1.5
-    tp2 = entry + risk*3 if buy else entry - risk*3
-    result, exit_i, hit_tp1 = "OPEN", i, False
-    for j in range(i+1, min(len(candles), i+96)):
-        h, l = candles[j]["high"], candles[j]["low"]
-        if buy:
-            if l <= sl:
-                result, exit_i = ("TP1_THEN_SL" if hit_tp1 else "SL"), j
+def simulate(name, use_h1, breakeven, tp1_r, tp2_r):
+    trades, i = [], 200
+    while i < len(candles)-1:
+        lagos = candles[i]["datetime"] + timedelta(hours=1)
+        mins = lagos.hour*60+lagos.minute
+        if lagos.weekday() >= 5 or not ((9*60 <= mins < 12*60) or (14*60 <= mins < 17*60+30)):
+            i += 1; continue
+        setup = find_setup(candles[i-199:i+1])
+        if not setup or news_blocked(candles[i]["datetime"], news):
+            i += 1; continue
+        if use_h1 and h1_bias_at(h1, h1_times, candles[i]["datetime"]) != setup["direction"]:
+            i += 1; continue
+        if not m5_confirm(m5, m5_times, candles[i]["datetime"], setup["direction"]):
+            i += 1; continue
+        entry, buy = candles[i]["close"], setup["direction"] == "BUY"
+        sl = setup["extreme"]-setup["atr"]*0.2 if buy else setup["extreme"]+setup["atr"]*0.2
+        risk = entry-sl if buy else sl-entry
+        if risk <= 0 or risk > setup["atr"]*2.5:
+            i += 1; continue
+        tp1 = entry+risk*tp1_r if buy else entry-risk*tp1_r
+        tp2 = entry+risk*tp2_r if buy else entry-risk*tp2_r
+        result, exit_i, hit_tp1, r = "OPEN", i, False, 0
+        for j in range(i+1, min(len(candles), i+96)):
+            h, l = candles[j]["high"], candles[j]["low"]
+            active_sl = entry if (hit_tp1 and breakeven) else sl
+            sl_hit = l <= active_sl if buy else h >= active_sl
+            if sl_hit:
+                result, exit_i = ("TP1_BE" if hit_tp1 and breakeven else "TP1_THEN_SL" if hit_tp1 else "SL"), j
+                r = tp1_r/2 if result == "TP1_BE" else (tp1_r-1)/2 if result == "TP1_THEN_SL" else -1
                 break
-            if h >= tp2:
-                result, exit_i = "TP2", j
+            if (h >= tp2 if buy else l <= tp2):
+                result, exit_i, r = "TP2", j, (tp1_r+tp2_r)/2
                 break
-            if h >= tp1:
+            if (h >= tp1 if buy else l <= tp1):
                 hit_tp1 = True
-        else:
-            if h >= sl:
-                result, exit_i = ("TP1_THEN_SL" if hit_tp1 else "SL"), j
-                break
-            if l <= tp2:
-                result, exit_i = "TP2", j
-                break
-            if l <= tp1:
-                hit_tp1 = True
-    r = {"SL": -1, "TP1_THEN_SL": 0.25, "TP2": 2.25, "OPEN": 0}[result]
-    trades.append((candles[i]["datetime"], setup["direction"], entry, sl, tp1, tp2, result, r))
-    print(trades[-1])
-    i = exit_i + 2
+        trades.append((candles[i]["datetime"], setup["direction"], result, r))
+        print(name, trades[-1])
+        i = exit_i+2
+    wins = sum(1 for t in trades if t[3] > 0)
+    losses = sum(1 for t in trades if t[3] < 0)
+    total = sum(t[3] for t in trades)
+    rate = wins/len(trades)*100 if trades else 0
+    return f"{name}: {len(trades)} trades, {wins}W/{losses}L, {rate:.1f}%, {total:+.2f}R"
 
-wins = sum(1 for t in trades if t[7] > 0)
-losses = sum(1 for t in trades if t[7] < 0)
-total_r = sum(t[7] for t in trades)
-winrate = wins/len(trades)*100 if trades else 0
-msg = f"📊 BACKTEST RESULT - XAU/USD\n\nM15 Candles: {len(candles)}\nM5 Candles: {len(m5_candles)}\nPeriod: {candles[0]['datetime'].date()} to {candles[-1]['datetime'].date()}\nTrades: {len(trades)}\nWins: {wins}\nLosses: {losses}\nWin rate: {winrate:.1f}%\nTotal: {total_r:+.2f}R\n\nIncludes: Kill zone ✅ M5 confirm ✅\nNews: this week only ⚠️\nNo spread/slippage."
+results = [
+    simulate("A Balanced 1.5/3R", False, False, 1.5, 3),
+    simulate("B H1 bias 1.5/3R", True, False, 1.5, 3),
+    simulate("C Breakeven 1.5/3R", False, True, 1.5, 3),
+    simulate("D Balanced 1/2R", False, False, 1, 2),
+    simulate("E H1+BE 1/2R", True, True, 1, 2),
+]
+msg = f"📊 VARIANT BACKTEST - XAU/USD\nPeriod: {candles[0]['datetime'].date()} to {candles[-1]['datetime'].date()}\n\n" + "\n".join(results) + "\n\nIncludes kill zone + M5. News this week only. No spread."
 print(msg)
 send_telegram(msg)
