@@ -4,7 +4,6 @@ import sys
 import traceback
 import urllib.request
 import urllib.parse
-import urllib.error
 import uuid
 from datetime import datetime, timezone, timedelta
 
@@ -138,26 +137,15 @@ def find_bid_ask(data):
 def get_spread(symbol):
     headers, account_id = tickerall_session()
     clean = symbol.replace("/", "")
-    paths = [
-        "quotes",
-        f"quotes?symbols={clean}",
-        f"quotes?symbols={symbol}",
-        f"quotes?symbol={symbol}",
-        f"quotes/{clean}",
-        f"quotes?instrument={clean}",
-    ]
-    for path in paths:
-        try:
-            data = tickerall_get(headers, account_id, path)
-            found = find_bid_ask(data)
-            print("Spread probe", path, data)
-            if found:
-                bid, ask = found
-                return round(abs(ask-bid), 3), bid, ask
-        except urllib.error.HTTPError as e:
-            print("Spread probe fail", path, e, e.read().decode(errors="ignore"))
-        except Exception as e:
-            print("Spread probe fail", path, e)
+    try:
+        data = tickerall_get(headers, account_id, f"quotes?symbols={clean}")
+        found = find_bid_ask(data)
+        print("Spread:", data)
+        if found:
+            bid, ask = found
+            return round(abs(ask-bid), 3), bid, ask
+    except Exception as e:
+        print("Spread check fail:", e)
     return None, None, None
 
 def session_open(symbol):
