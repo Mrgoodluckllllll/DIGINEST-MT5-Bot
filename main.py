@@ -47,7 +47,8 @@ def make_chart(candles, setup, price, sl=None, tp1=None, tp2=None):
         ax.plot([i, i], [l, h], color=color, linewidth=1)
         ax.bar(i, abs(cl-o), bottom=min(o, cl), width=0.6, color=color)
     zone_low, zone_high = setup["zone"]
-    ax.axhspan(zone_low, zone_high, color="gold", alpha=0.35, label="FVG/OB Zone")
+    ax.axhspan(zone_low, zone_high, color="gold", alpha=0.35, label="FVG Zone")
+    ax.axhline((zone_low+zone_high)/2, color="orange", linestyle="-.", label="FVG Midpoint")
     ax.axhline(setup["sweep_level"], color="purple", linestyle="--", label="Liquidity Sweep")
     ax.axhline(setup["choch"], color="blue", linestyle="--", label="CHoCH/MSS")
     ax.axhline(price, color="black", linewidth=1.5, label="Entry/Price")
@@ -287,14 +288,12 @@ def h1_bias(candles_1h):
         return "SELL"
     return None
 
-def find_setup(c, bias):
+def find_setup(c):
     atr = atr_value(c, 14)
     highs, lows = swings(c)
     price = float(c[-1]["close"])
     watch = None
     for direction in ("BUY", "SELL"):
-        if bias and bias != direction:
-            continue
         buy = direction == "BUY"
         for s in range(max(5, len(c)-18), len(c)-2):
             prior = [x for x in (lows if buy else highs) if x[0] < s-1]
@@ -305,37 +304,35 @@ def find_setup(c, bias):
             swept = float(c[s]["low"]) < level and float(c[s]["close"]) > level if buy else float(c[s]["high"]) > level and float(c[s]["close"]) < level
             if not swept:
                 continue
+            sweep_depth = level - float(c[s]["low"]) if buy else float(c[s]["high"]) - level
+            if sweep_depth < atr * 0.1:
+                continue
             fvg = None; disp = None
             for i in range(s+1, len(c)):
                 broke = float(c[i]["close"]) > choch if buy else float(c[i]["close"]) < choch
                 gap = float(c[i]["low"]) > float(c[i-2]["high"]) if buy else float(c[i]["high"]) < float(c[i-2]["low"])
-                if broke and gap:
+                direction_ok = float(c[i]["close"]) > float(c[i]["open"]) if buy else float(c[i]["close"]) < float(c[i]["open"])
+                if broke and gap and direction_ok:
                     fvg = (float(c[i-2]["high"]), float(c[i]["low"])) if buy else (float(c[i]["high"]), float(c[i-2]["low"]))
                     disp = i; break
             if not fvg:
                 continue
             zone_low, zone_high = min(fvg), max(fvg)
-            for j in range(disp-1, s-1, -1):
-                bearish = float(c[j]["close"]) < float(c[j]["open"])
-                if bearish == buy:
-                    zone_low = min(zone_low, float(c[j]["low"]))
-                    zone_high = max(zone_high, float(c[j]["high"]))
-                    break
-            if zone_high - zone_low > atr * 1.5:
-                zone_low, zone_high = min(fvg), max(fvg)
             extreme = min(float(x["low"]) for x in c[s:disp+1]) if buy else max(float(x["high"]) for x in c[s:disp+1])
             est_entry = zone_high if buy else zone_low
             est_sl = extreme - atr * 0.2 if buy else extreme + atr * 0.2
             if abs(est_entry - est_sl) > atr * 2.5:
                 continue
-            in_zone = zone_low - atr*0.3 <= price <= zone_high + atr*0.3
             valid = price > extreme if buy else price < extreme
             if not valid:
                 continue
-            candidate = {"direction": direction, "atr": atr, "extreme": extreme, "zone": (zone_low, zone_high), "sweep_level": level, "choch": choch}
-            if in_zone:
+            midpoint = (zone_low + zone_high) / 2
+            in_zone = zone_low - atr*0.3 <= price <= zone_high + atr*0.3
+            at_midpoint = float(c[-1]["low"]) <= midpoint <= float(c[-1]["high"]) or abs(price - midpoint) <= atr * 0.15
+            candidate = {"direction": direction, "atr": atr, "extreme": extreme, "zone": (zone_low, zone_high), "midpoint": midpoint, "sweep_level": level, "choch": choch}
+            if in_zone and at_midpoint:
                 return candidate
-            waiting = price > zone_high if buy else price < zone_low
+            waiting = price > midpoint if buy else price < midpoint
             if waiting and watch is None:
                 candidate["watch"] = True
                 watch = candidate
@@ -349,8 +346,8 @@ def m5_confirm(symbol, direction):
             return float(last["close"]) > float(last["open"]) and float(last["close"]) > max(float(x["high"]) for x in m5[-4:-1])
         return float(last["close"]) < float(last["open"]) and float(last["close"]) < min(float(x["low"]) for x in m5[-4:-1])
     except Exception as e:
-        print("M5 check fail, use M15 only:", e)
-        return True
+        print("M5 check fail, BLOCK for safety:", e)
+        return False
 
 if MODE == "charttest":
     candles_all = get_candles(SYMBOLS[0])
@@ -372,7 +369,7 @@ if MODE == "report":
     daily_report()
     exit()
 
-print("ICT + SMC Gold bot start")
+print("ICT + SMC Gold bot start - D config Midpoint + M5")
 if MODE != "force" and cooldown_active():
     exit(print("Cooldown active"))
 if MODE != "force" and daily_limit_hit():
@@ -390,10 +387,10 @@ for symbol in SYMBOLS:
     candles = candles_all[-200:-1]
     price = float(candles_all[-1]["close"])
     bias = h1_bias(candles_1h)
-    setup = find_setup(candles, bias)
-    print(symbol, price, "H1 bias:", bias, "Setup:", setup)
+    setup = find_setup(candles)
+    print(symbol, price, "H1 bias (info only):", bias, "Setup:", setup)
     if not setup:
-        print(symbol, "NO TRADE: no sweep + CHoCH + FVG/OB retrace"); continue
+        print(symbol, "NO TRADE: no sweep + CHoCH + FVG midpoint retrace"); continue
     if setup.get("watch"):
         watch_key = f"{setup['direction']}-{setup['choch']:.2f}-{setup['zone'][0]:.2f}-{setup['zone'][1]:.2f}"
         try:
@@ -402,9 +399,9 @@ for symbol in SYMBOLS:
         except Exception:
             state = {}
         if state.get("last_watch") != watch_key:
-            send_telegram(f"👀 WATCH - NO TRADE YET\n\nPair: {symbol}\nPossible: {setup['direction']}\nPrice: {price:.2f}\nH1 Bias: {bias}\nLiquidity Sweep: {setup['sweep_level']:.2f} ✅\nCHoCH/MSS: {setup['choch']:.2f} ✅\nWaiting retrace to FVG/OB: {setup['zone'][0]:.2f} - {setup['zone'][1]:.2f}\n\nBot go only enter if price retrace + M5 confirm.")
+            send_telegram(f"👀 WATCH - NO TRADE YET\n\nPair: {symbol}\nPossible: {setup['direction']}\nPrice: {price:.2f}\nH1 Bias (info): {bias}\nLiquidity Sweep: {setup['sweep_level']:.2f} ✅\nCHoCH/MSS: {setup['choch']:.2f} ✅\nWaiting retrace to FVG midpoint: {setup['midpoint']:.2f}\nFVG Zone: {setup['zone'][0]:.2f} - {setup['zone'][1]:.2f}\n\nBot go only enter for midpoint + M5 confirm.")
             try:
-                send_telegram_photo(make_chart(candles, setup, price), f"👀 {setup['direction']} WATCH chart - waiting retrace to {setup['zone'][0]:.2f} - {setup['zone'][1]:.2f}")
+                send_telegram_photo(make_chart(candles, setup, price), f"👀 {setup['direction']} WATCH chart - waiting midpoint {setup['midpoint']:.2f}")
             except Exception as e:
                 print("Chart send fail:", e)
             state["last_watch"] = watch_key
@@ -419,16 +416,10 @@ for symbol in SYMBOLS:
         sl = setup["extreme"] - atr * 0.2
         risk = price - sl
         tp1, tp2 = price + risk*1.5, price + risk*3
-        liquidity = max(float(x["high"]) for x in candles[-40:])
-        if price < liquidity < tp1:
-            print(symbol, "BLOCK: liquidity/resistance before TP1", liquidity); continue
     else:
         sl = setup["extreme"] + atr * 0.2
         risk = sl - price
         tp1, tp2 = price - risk*1.5, price - risk*3
-        liquidity = min(float(x["low"]) for x in candles[-40:])
-        if tp1 < liquidity < price:
-            print(symbol, "BLOCK: liquidity/support before TP1", liquidity); continue
     if risk <= 0 or risk > atr * 2.5:
         print(symbol, "BLOCK: risk no good", risk, "ATR", atr); continue
     blocked_news = news_block(symbol)
@@ -439,10 +430,9 @@ for symbol in SYMBOLS:
         print(symbol, "Trade skipped:", trade1.get("skipped")); continue
     trade2 = place_trade(symbol, direction, sl, tp2, allow_multiple=True)
     print(symbol, "Partial TP trades:", trade1, trade2)
-    send_telegram(f"🚨 ICT + SMC TRADE\n\nPair: {symbol}\nDirection: {direction}\nEntry: {price:.2f}\nSL: {sl:.2f}\nTP1: {tp1:.2f}\nTP2: {tp2:.2f}\n\nH1 Bias: {bias} ✅\nLiquidity Sweep: {setup['sweep_level']:.2f} ✅\nCHoCH/MSS: {setup['choch']:.2f} ✅\nFVG/OB Zone: {setup['zone'][0]:.2f} - {setup['zone'][1]:.2f} ✅\nM5 Confirm: ✅\nKill Zone: ✅\nNews: Clear ✅\nLot: 0.01 x2")
+    send_telegram(f"🚨 ICT + SMC TRADE\n\nPair: {symbol}\nDirection: {direction}\nEntry: {price:.2f}\nSL: {sl:.2f}\nTP1: {tp1:.2f}\nTP2: {tp2:.2f}\n\nH1 Bias (info): {bias}\nLiquidity Sweep: {setup['sweep_level']:.2f} ✅\nCHoCH/MSS: {setup['choch']:.2f} ✅\nFVG Zone: {setup['zone'][0]:.2f} - {setup['zone'][1]:.2f} ✅\nFVG Midpoint: {setup['midpoint']:.2f} ✅\nM5 Confirm: ✅\nKill Zone: ✅\nNews: Clear ✅\nLot: 0.01 x2")
     try:
         send_telegram_photo(make_chart(candles, setup, price, sl, tp1, tp2), f"🚨 {direction} XAU/USD chart - Entry {price:.2f}, SL {sl:.2f}, TP1 {tp1:.2f}, TP2 {tp2:.2f}")
     except Exception as e:
         print("Chart send fail:", e)
     break
-
