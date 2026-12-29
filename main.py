@@ -114,6 +114,11 @@ def get_positions(headers, account_id):
         positions = positions.get("positions", [])
     return positions
 
+def is_our_trade(t):
+    # Broker dey strip comment, so count all XAUUSD for this dedicated demo
+    symbol = str(t.get("symbol", "")).upper().replace("/", "")
+    return "XAUUSD" in symbol
+
 def find_bid_ask(data):
     if isinstance(data, dict):
         bid = data.get("bid") or data.get("Bid") or data.get("bidPrice")
@@ -172,8 +177,8 @@ def get_history_trades(headers, account_id):
         trades = history.get("history") or history.get("trades") or history.get("data") or history.get("items") or []
     else:
         trades = history
-    ours = [t for t in trades if isinstance(t, dict) and "DIGINEST" in str(t.get("comment", ""))]
-    print(f"History filtered: {len(ours)} DIGINEST trades out of {len(trades)}")
+    ours = [t for t in trades if isinstance(t, dict) and is_our_trade(t)]
+    print(f"History filtered: {len(ours)} XAUUSD trades out of {len(trades)}")
     return ours
 
 def today_profits(headers, account_id):
@@ -207,7 +212,7 @@ def daily_limit_hit():
 def cooldown_active():
     try:
         headers, account_id = tickerall_session()
-        positions = [p for p in get_positions(headers, account_id) if "DIGINEST" in str(p.get("comment", ""))]
+        positions = [p for p in get_positions(headers, account_id) if is_our_trade(p)]
         trades = get_history_trades(headers, account_id)
         times = []
         for t in list(positions) + list(trades):
@@ -233,7 +238,7 @@ def daily_report():
     profits = today_profits(headers, account_id)
     wins = sum(1 for p in profits if p > 0)
     losses = sum(1 for p in profits if p < 0)
-    positions = [p for p in get_positions(headers, account_id) if "DIGINEST" in str(p.get("comment", ""))]
+    positions = [p for p in get_positions(headers, account_id) if is_our_trade(p)]
     lagos_today = (datetime.now(timezone.utc) + timedelta(hours=1)).date().isoformat()
     send_telegram(f"📊 DAILY REPORT - {lagos_today}\n\nClosed trades: {len(profits)}\nWins: {wins}\nLosses: {losses}\nTotal profit: {sum(profits):+.2f} USD\nStill open: {len(positions)}")
 
