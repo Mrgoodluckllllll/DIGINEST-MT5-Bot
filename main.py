@@ -22,6 +22,50 @@ def send_telegram(message):
     urllib.request.urlopen(url, data=data, timeout=20)
     print("Telegram message sent")
 
+def send_telegram_photo(path, caption):
+    boundary = "----DIGINEST" + uuid.uuid4().hex
+    with open(path, "rb") as f:
+        photo = f.read()
+    body = b""
+    for name, value in [("chat_id", CHAT_ID), ("caption", caption)]:
+        body += f"--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n".encode()
+    body += f"--{boundary}\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"chart.png\"\r\nContent-Type: image/png\r\n\r\n".encode()
+    body += photo + f"\r\n--{boundary}--\r\n".encode()
+    req = urllib.request.Request(f"https://api.telegram.org/bot{BOT_TOKEN}/sendPhoto", data=body, headers={"Content-Type": f"multipart/form-data; boundary={boundary}"}, method="POST")
+    urllib.request.urlopen(req, timeout=30)
+    print("Telegram chart sent")
+
+def make_chart(candles, setup, price, sl=None, tp1=None, tp2=None):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    data = candles[-60:]
+    fig, ax = plt.subplots(figsize=(12, 6))
+    for i, c in enumerate(data):
+        o, h, l, cl = float(c["open"]), float(c["high"]), float(c["low"]), float(c["close"])
+        color = "green" if cl >= o else "red"
+        ax.plot([i, i], [l, h], color=color, linewidth=1)
+        ax.bar(i, abs(cl-o), bottom=min(o, cl), width=0.6, color=color)
+    zone_low, zone_high = setup["zone"]
+    ax.axhspan(zone_low, zone_high, color="gold", alpha=0.35, label="FVG/OB Zone")
+    ax.axhline(setup["sweep_level"], color="purple", linestyle="--", label="Liquidity Sweep")
+    ax.axhline(setup["choch"], color="blue", linestyle="--", label="CHoCH/MSS")
+    ax.axhline(price, color="black", linewidth=1.5, label="Entry/Price")
+    if sl:
+        ax.axhline(sl, color="red", linewidth=1.5, label="SL")
+    if tp1:
+        ax.axhline(tp1, color="green", linestyle=":", label="TP1")
+    if tp2:
+        ax.axhline(tp2, color="darkgreen", linewidth=1.5, label="TP2")
+    ax.set_title(f"XAU/USD M15 ICT + SMC {setup['direction']}")
+    ax.set_ylabel("Price")
+    ax.grid(alpha=0.2)
+    ax.legend(loc="best", fontsize=8)
+    fig.tight_layout()
+    fig.savefig("chart.png", dpi=150)
+    plt.close(fig)
+    return "chart.png"
+
 def error_alert(exc_type, exc, tb):
     try:
         send_telegram(f"⚠️ BOT ERROR\n\nMode: {MODE}\n{exc_type.__name__}: {exc}")
@@ -197,8 +241,7 @@ def get_candles(symbol, hours=504, timeframe="M15"):
     return candles
 
 def resample(candles, minutes):
-    groups = {}
-    order = []
+    groups = {}; order = []
     for c in candles:
         dt = parse_time(c["datetime"])
         bucket = dt.replace(minute=0, second=0, microsecond=0)
@@ -248,6 +291,7 @@ def find_setup(c, bias):
     atr = atr_value(c, 14)
     highs, lows = swings(c)
     price = float(c[-1]["close"])
+    watch = None
     for direction in ("BUY", "SELL"):
         if bias and bias != direction:
             continue
@@ -280,9 +324,16 @@ def find_setup(c, bias):
             extreme = min(float(x["low"]) for x in c[s:disp+1]) if buy else max(float(x["high"]) for x in c[s:disp+1])
             in_zone = zone_low - atr*0.3 <= price <= zone_high + atr*0.3
             valid = price > extreme if buy else price < extreme
-            if in_zone and valid:
-                return {"direction": direction, "atr": atr, "extreme": extreme, "zone": (zone_low, zone_high), "sweep_level": level, "choch": choch}
-    return None
+            if not valid:
+                continue
+            candidate = {"direction": direction, "atr": atr, "extreme": extreme, "zone": (zone_low, zone_high), "sweep_level": level, "choch": choch}
+            if in_zone:
+                return candidate
+            waiting = price > zone_high if buy else price < zone_low
+            if waiting and watch is None:
+                candidate["watch"] = True
+                watch = candidate
+    return watch
 
 def m5_confirm(symbol, direction):
     try:
@@ -328,6 +379,24 @@ for symbol in SYMBOLS:
     print(symbol, price, "H1 bias:", bias, "Setup:", setup)
     if not setup:
         print(symbol, "NO TRADE: no sweep + CHoCH + FVG/OB retrace"); continue
+    if setup.get("watch"):
+        watch_key = f"{setup['direction']}-{setup['choch']:.2f}-{setup['zone'][0]:.2f}-{setup['zone'][1]:.2f}"
+        try:
+            with open("state.json") as f:
+                state = json.load(f)
+        except Exception:
+            state = {}
+        if state.get("last_watch") != watch_key:
+            send_telegram(f"👀 WATCH - NO TRADE YET\n\nPair: {symbol}\nPossible: {setup['direction']}\nPrice: {price:.2f}\nH1 Bias: {bias}\nLiquidity Sweep: {setup['sweep_level']:.2f} ✅\nCHoCH/MSS: {setup['choch']:.2f} ✅\nWaiting retrace to FVG/OB: {setup['zone'][0]:.2f} - {setup['zone'][1]:.2f}\n\nBot go only enter if price retrace + M5 confirm.")
+            try:
+                send_telegram_photo(make_chart(candles, setup, price), f"👀 {setup['direction']} WATCH chart - waiting retrace to {setup['zone'][0]:.2f} - {setup['zone'][1]:.2f}")
+            except Exception as e:
+                print("Chart send fail:", e)
+            state["last_watch"] = watch_key
+            with open("state.json", "w") as f:
+                json.dump(state, f)
+        print(symbol, "WATCH:", setup)
+        continue
     direction = setup["direction"]; atr = setup["atr"]
     if not m5_confirm(symbol, direction):
         print(symbol, "WAIT: M5 entry never confirm"); continue
@@ -356,4 +425,9 @@ for symbol in SYMBOLS:
     trade2 = place_trade(symbol, direction, sl, tp2, allow_multiple=True)
     print(symbol, "Partial TP trades:", trade1, trade2)
     send_telegram(f"🚨 ICT + SMC TRADE\n\nPair: {symbol}\nDirection: {direction}\nEntry: {price:.2f}\nSL: {sl:.2f}\nTP1: {tp1:.2f}\nTP2: {tp2:.2f}\n\nH1 Bias: {bias} ✅\nLiquidity Sweep: {setup['sweep_level']:.2f} ✅\nCHoCH/MSS: {setup['choch']:.2f} ✅\nFVG/OB Zone: {setup['zone'][0]:.2f} - {setup['zone'][1]:.2f} ✅\nM5 Confirm: ✅\nKill Zone: ✅\nNews: Clear ✅\nLot: 0.01 x2")
+    try:
+        send_telegram_photo(make_chart(candles, setup, price, sl, tp1, tp2), f"🚨 {direction} XAU/USD chart - Entry {price:.2f}, SL {sl:.2f}, TP1 {tp1:.2f}, TP2 {tp2:.2f}")
+    except Exception as e:
+        print("Chart send fail:", e)
     break
+
