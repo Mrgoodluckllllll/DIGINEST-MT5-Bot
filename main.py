@@ -6,6 +6,7 @@ import urllib.request
 import urllib.parse
 import uuid
 from datetime import datetime, timezone, timedelta
+
 BOT_TOKEN = os.environ["BOT_TOKEN"].strip()
 TICKERALL_API_KEY = os.environ["TICKERALL_API_KEY"].strip()
 MT5_LOGIN = int(os.environ["MT5_LOGIN"])
@@ -14,19 +15,23 @@ MT5_SERVER = os.environ["MT5_SERVER"].strip()
 CHAT_ID = "8896025838"
 MODE = os.environ.get("MODE", "trade").strip().lower()
 SYMBOLS = ["XAU/USD"]
+
 def send_telegram(message):
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
     data = urllib.parse.urlencode({"chat_id": CHAT_ID, "text": message}).encode()
     urllib.request.urlopen(url, data=data, timeout=20)
     print("Telegram message sent")
+
 def error_alert(exc_type, exc, tb):
     try:
         send_telegram(f"⚠️ BOT ERROR\n\nMode: {MODE}\n{exc_type.__name__}: {exc}")
     except Exception:
         pass
     traceback.print_exception(exc_type, exc, tb)
+
 sys.excepthook = error_alert
 _SESSION_CACHE = None
+
 def tickerall_session():
     global _SESSION_CACHE
     if _SESSION_CACHE:
@@ -41,49 +46,27 @@ def tickerall_session():
         raise Exception("No be demo account, blocked")
     _SESSION_CACHE = (dict(headers), session["accountId"])
     return headers, session["accountId"]
+
 def tickerall_get(headers, account_id, path):
     req = urllib.request.Request(f"https://api.tickerall.com/v1/accounts/{account_id}/{path}", headers=headers)
     with urllib.request.urlopen(req, timeout=60) as r:
         return json.loads(r.read().decode())
+
 def get_positions(headers, account_id):
     positions = tickerall_get(headers, account_id, "positions")
     if isinstance(positions, dict):
         positions = positions.get("positions", [])
     return positions
-def manage_breakeven():
-    try:
-        headers, account_id = tickerall_session()
-        positions = get_positions(headers, account_id)
-        print("Manager positions:", positions)
-        for p in positions:
-            ticket = p.get("ticket") or p.get("id") or p.get("positionId")
-            side = str(p.get("side") or p.get("type") or p.get("direction") or "").upper()
-            entry = float(p.get("openPrice") or p.get("entryPrice") or p.get("priceOpen") or p.get("open_price") or 0)
-            current = float(p.get("currentPrice") or p.get("priceCurrent") or p.get("marketPrice") or p.get("current_price") or 0)
-            sl = float(p.get("stopLoss") or p.get("sl") or 0)
-            if not ticket or not entry or not current or not sl:
-                print("Manager skip, missing field:", p)
-                continue
-            risk = abs(entry - sl)
-            is_buy = "BUY" in side or side == "0"
-            hit = current >= entry + risk if is_buy else current <= entry - risk
-            already = sl >= entry if is_buy else sl <= entry
-            print("Manager check:", p.get("symbol"), side, entry, current, sl, "hit:", hit, "already BE:", already)
-            if hit and not already:
-                be_decimals = 2 if "XAU" in str(p.get("symbol", "")).upper() else 3
-                req = urllib.request.Request(f"https://api.tickerall.com/v1/accounts/{account_id}/positions/{ticket}", data=json.dumps({"stopLoss": round(entry, be_decimals)}).encode(), headers=headers, method="PATCH")
-                with urllib.request.urlopen(req, timeout=60) as r:
-                    print("Breakeven result:", r.read().decode())
-                send_telegram(f"🛡️ BREAKEVEN SET\n\nPair: {p.get('symbol')}\nEntry: {entry}\nSL don move go entry. Risk-free now.")
-    except Exception as e:
-        print("Manager error:", e)
+
 def session_open(symbol):
     lagos = datetime.now(timezone.utc) + timedelta(hours=1)
     if lagos.weekday() >= 5:
         return False
-    if symbol == "XAU/USD":
-        return 9 <= lagos.hour < 20
-    return 8 <= lagos.hour < 20
+    mins = lagos.hour * 60 + lagos.minute
+    london = 9 * 60 <= mins < 12 * 60
+    new_york = 14 * 60 <= mins < 17 * 60 + 30
+    return london or new_york
+
 def parse_time(raw):
     if isinstance(raw, (int, float)):
         ts = raw / 1000 if raw > 10000000000 else raw
@@ -91,12 +74,14 @@ def parse_time(raw):
     text = str(raw).replace("Z", "+00:00")
     dt = datetime.fromisoformat(text)
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
 def get_history_trades(headers, account_id):
     history = tickerall_get(headers, account_id, "history")
     print("History raw:", history)
     if isinstance(history, dict):
         return history.get("history") or history.get("trades") or history.get("data") or history.get("items") or []
     return history
+
 def today_profits(headers, account_id):
     trades = get_history_trades(headers, account_id)
     today = (datetime.now(timezone.utc) + timedelta(hours=1)).date().isoformat()
@@ -113,6 +98,7 @@ def today_profits(headers, account_id):
         if date_text in (today, utc_today):
             profits.append(float(t.get("profit", t.get("netProfit", t.get("pnl", 0))) or 0) + float(t.get("swap", 0) or 0) + float(t.get("commission", 0) or 0))
     return profits
+
 def daily_limit_hit():
     try:
         headers, account_id = tickerall_session()
@@ -123,6 +109,7 @@ def daily_limit_hit():
     except Exception as e:
         print("Daily guard error, block for safety:", e)
         return True
+
 def cooldown_active():
     try:
         headers, account_id = tickerall_session()
@@ -146,6 +133,7 @@ def cooldown_active():
     except Exception as e:
         print("Cooldown check error, block for safety:", e)
         return True
+
 def daily_report():
     headers, account_id = tickerall_session()
     profits = today_profits(headers, account_id)
@@ -154,6 +142,7 @@ def daily_report():
     positions = get_positions(headers, account_id)
     lagos_today = (datetime.now(timezone.utc) + timedelta(hours=1)).date().isoformat()
     send_telegram(f"📊 DAILY REPORT - {lagos_today}\n\nClosed trades: {len(profits)}\nWins: {wins}\nLosses: {losses}\nTotal profit: {sum(profits):+.2f} USD\nStill open: {len(positions)}")
+
 def place_trade(symbol, direction, sl, tp, allow_multiple=False):
     headers, account_id = tickerall_session()
     headers["Idempotency-Key"] = str(uuid.uuid4())
@@ -161,13 +150,13 @@ def place_trade(symbol, direction, sl, tp, allow_multiple=False):
     if positions and not allow_multiple:
         print(f"Skip {symbol}: trade already open", positions)
         return {"skipped": "already_open", "symbol": symbol}
-    order_decimals = 2 if symbol == "XAU/USD" else 3
-    payload = {"type": "market", "symbol": symbol.replace("/", ""), "side": direction, "volume": 0.01, "stopLoss": round(sl, order_decimals), "takeProfit": round(tp, order_decimals), "comment": "PocketSignalBot"}
+    payload = {"type": "market", "symbol": symbol.replace("/", ""), "side": direction, "volume": 0.01, "stopLoss": round(sl, 2), "takeProfit": round(tp, 2), "comment": "DIGINEST-ICT-SMC"}
     req = urllib.request.Request(f"https://api.tickerall.com/v1/accounts/{account_id}/orders", data=json.dumps(payload).encode(), headers=headers, method="POST")
     with urllib.request.urlopen(req, timeout=60) as r:
         order = json.loads(r.read().decode())
     print("Trade result:", order)
     return order
+
 def news_block(symbol):
     try:
         req = urllib.request.Request("https://nfs.faireconomy.media/ff_calendar_thisweek.json", headers={"User-Agent": "Mozilla/5.0"})
@@ -176,10 +165,9 @@ def news_block(symbol):
     except Exception as e:
         print("News calendar error, allow signal:", e)
         return None
-    currencies = ["EUR", "JPY"] if symbol == "EUR/JPY" else ["USD"]
     now = datetime.now(timezone.utc)
     for event in events:
-        if event.get("impact") != "High" or event.get("country") not in currencies:
+        if event.get("impact") != "High" or event.get("country") != "USD":
             continue
         try:
             event_time = datetime.fromisoformat(event["date"].replace("Z", "+00:00"))
@@ -187,11 +175,12 @@ def news_block(symbol):
             continue
         minutes = abs((event_time - now).total_seconds()) / 60
         if minutes <= 30:
-            return f"{event.get('country')} {event.get('title')} in {int((event_time-now).total_seconds()/60)} mins"
+            return f"USD {event.get('title')} in {int((event_time-now).total_seconds()/60)} mins"
     return None
-def get_candles(symbol, hours=504):
+
+def get_candles(symbol, hours=504, timeframe="M15"):
     headers, account_id = tickerall_session()
-    params = urllib.parse.urlencode({"symbol": symbol.replace("/", ""), "timeframe": "M15", "hours": hours})
+    params = urllib.parse.urlencode({"symbol": symbol.replace("/", ""), "timeframe": timeframe, "hours": hours})
     req = urllib.request.Request(f"https://api.tickerall.com/v1/accounts/{account_id}/candles?{params}", headers=headers)
     with urllib.request.urlopen(req, timeout=60) as r:
         data = json.loads(r.read().decode())
@@ -202,10 +191,11 @@ def get_candles(symbol, hours=504):
         dt = parse_time(ts)
         candles.append({"datetime": dt.isoformat(), "open": str(c["open"]), "high": str(c["high"]), "low": str(c["low"]), "close": str(c["close"]), "volume": float(c.get("tickVolume") or c.get("tick_volume") or c.get("volume") or 0)})
     candles.sort(key=lambda c: c["datetime"])
-    if len(candles) < 100:
-        raise Exception(f"MT5 candles too small {symbol}: {len(candles)} raw={data}")
-    print(symbol, "DATA SOURCE: MT5 ONLY", "candles:", len(candles), "last:", candles[-1])
+    if len(candles) < 30:
+        raise Exception(f"MT5 candles too small {symbol} {timeframe}: {len(candles)} raw={data}")
+    print(symbol, timeframe, "candles:", len(candles), "last:", candles[-1])
     return candles
+
 def resample(candles, minutes):
     groups = {}
     order = []
@@ -223,197 +213,147 @@ def resample(candles, minutes):
             groups[key]["close"] = c["close"]
             groups[key]["volume"] += float(c.get("volume") or 0)
     return [groups[k] for k in order]
-def ema(prices, period):
-    if len(prices) < period:
-        return prices[-1]
-    k = 2 / (period + 1)
-    v = sum(prices[:period]) / period
-    for p in prices[period:]:
-        v = p * k + v * (1 - k)
-    return v
-def rsi(prices, period=14):
-    gains = [max(prices[i]-prices[i-1], 0) for i in range(1, len(prices))]
-    losses = [max(prices[i-1]-prices[i], 0) for i in range(1, len(prices))]
-    avg_gain = sum(gains[:period]) / period
-    avg_loss = sum(losses[:period]) / period
-    for i in range(period, len(gains)):
-        avg_gain = (avg_gain * (period - 1) + gains[i]) / period
-        avg_loss = (avg_loss * (period - 1) + losses[i]) / period
-    if avg_loss == 0:
-        return 100
-    return 100 - (100 / (1 + avg_gain / avg_loss))
+
 def atr_value(candles, period=14):
     ranges = []
     for i in range(1, len(candles)):
-        high = float(candles[i]["high"])
-        low = float(candles[i]["low"])
-        prev_close = float(candles[i-1]["close"])
+        high = float(candles[i]["high"]); low = float(candles[i]["low"]); prev_close = float(candles[i-1]["close"])
         ranges.append(max(high-low, abs(high-prev_close), abs(low-prev_close)))
     value = sum(ranges[:period]) / period
     for item in ranges[period:]:
         value = (value * (period - 1) + item) / period
     return value
-def adx(candles, period=14):
-    trs, plus_dm, minus_dm = [], [], []
-    for i in range(1, len(candles)):
-        high, low = float(candles[i]["high"]), float(candles[i]["low"])
-        prev_high, prev_low = float(candles[i-1]["high"]), float(candles[i-1]["low"])
-        prev_close = float(candles[i-1]["close"])
-        up, down = high - prev_high, prev_low - low
-        plus_dm.append(up if up > down and up > 0 else 0)
-        minus_dm.append(down if down > up and down > 0 else 0)
-        trs.append(max(high-low, abs(high-prev_close), abs(low-prev_close)))
-    def wilder(values):
-        result = [sum(values[:period])]
-        for v in values[period:]:
-            result.append(result[-1] - result[-1] / period + v)
-        return result
-    tr_smooth, plus_smooth, minus_smooth = wilder(trs), wilder(plus_dm), wilder(minus_dm)
-    dx_values = []
-    for tr, plus, minus in zip(tr_smooth, plus_smooth, minus_smooth):
-        if tr == 0:
+
+def swings(candles, left=2, right=2):
+    highs, lows = [], []
+    for i in range(left, len(candles) - right):
+        h = float(candles[i]["high"]); l = float(candles[i]["low"])
+        if all(h > float(candles[j]["high"]) for j in range(i-left, i+right+1) if j != i):
+            highs.append((i, h))
+        if all(l < float(candles[j]["low"]) for j in range(i-left, i+right+1) if j != i):
+            lows.append((i, l))
+    return highs, lows
+
+def h1_bias(candles_1h):
+    highs, lows = swings(candles_1h)
+    if len(highs) < 2 or len(lows) < 2:
+        return None
+    if highs[-1][1] > highs[-2][1] and lows[-1][1] > lows[-2][1]:
+        return "BUY"
+    if highs[-1][1] < highs[-2][1] and lows[-1][1] < lows[-2][1]:
+        return "SELL"
+    return None
+
+def find_setup(c, bias):
+    atr = atr_value(c, 14)
+    highs, lows = swings(c)
+    price = float(c[-1]["close"])
+    for direction in ("BUY", "SELL"):
+        if bias and bias != direction:
             continue
-        plus_di = 100 * plus / tr
-        minus_di = 100 * minus / tr
-        if plus_di + minus_di:
-            dx_values.append(100 * abs(plus_di - minus_di) / (plus_di + minus_di))
-    if len(dx_values) < period:
-        return dx_values[-1] if dx_values else 0
-    value = sum(dx_values[:period]) / period
-    for dx in dx_values[period:]:
-        value = (value * (period - 1) + dx) / period
-    return value
-def bounce_direction(candles, ema_value, atr):
-    last = candles[-1]
-    last_open = float(last["open"])
-    last_high = float(last["high"])
-    last_low = float(last["low"])
-    last_close = float(last["close"])
-    mid = (last_high + last_low) / 2
-    candle_range = last_high - last_low
-    body_pct = abs(last_close - last_open) / candle_range * 100 if candle_range > 0 else 0
-    strong_body = body_pct >= 30
-    bounce_up = strong_body and last_low <= ema_value + atr * 0.25 and last_close > ema_value and last_close > last_open and last_close > mid
-    bounce_down = strong_body and last_high >= ema_value - atr * 0.25 and last_close < ema_value and last_close < last_open and last_close < mid
-    return bounce_up, bounce_down, body_pct
+        buy = direction == "BUY"
+        for s in range(max(5, len(c)-18), len(c)-2):
+            prior = [x for x in (lows if buy else highs) if x[0] < s-1]
+            opp = [x for x in (highs if buy else lows) if x[0] < s]
+            if not prior or not opp:
+                continue
+            level = prior[-1][1]; choch = opp[-1][1]
+            swept = float(c[s]["low"]) < level and float(c[s]["close"]) > level if buy else float(c[s]["high"]) > level and float(c[s]["close"]) < level
+            if not swept:
+                continue
+            fvg = None; disp = None
+            for i in range(s+1, len(c)):
+                broke = float(c[i]["close"]) > choch if buy else float(c[i]["close"]) < choch
+                gap = float(c[i]["low"]) > float(c[i-2]["high"]) if buy else float(c[i]["high"]) < float(c[i-2]["low"])
+                if broke and gap:
+                    fvg = (float(c[i-2]["high"]), float(c[i]["low"])) if buy else (float(c[i]["high"]), float(c[i-2]["low"]))
+                    disp = i; break
+            if not fvg:
+                continue
+            zone_low, zone_high = min(fvg), max(fvg)
+            for j in range(disp-1, s-1, -1):
+                bearish = float(c[j]["close"]) < float(c[j]["open"])
+                if bearish == buy:
+                    zone_low = min(zone_low, float(c[j]["low"]))
+                    zone_high = max(zone_high, float(c[j]["high"]))
+                    break
+            extreme = min(float(x["low"]) for x in c[s:disp+1]) if buy else max(float(x["high"]) for x in c[s:disp+1])
+            in_zone = zone_low - atr*0.3 <= price <= zone_high + atr*0.3
+            valid = price > extreme if buy else price < extreme
+            if in_zone and valid:
+                return {"direction": direction, "atr": atr, "extreme": extreme, "zone": (zone_low, zone_high), "sweep_level": level, "choch": choch}
+    return None
+
+def m5_confirm(symbol, direction):
+    try:
+        m5 = get_candles(symbol, hours=48, timeframe="M5")[:-1]
+        last = m5[-1]
+        if direction == "BUY":
+            return float(last["close"]) > float(last["open"]) and float(last["close"]) > max(float(x["high"]) for x in m5[-4:-1])
+        return float(last["close"]) < float(last["open"]) and float(last["close"]) < min(float(x["low"]) for x in m5[-4:-1])
+    except Exception as e:
+        print("M5 check fail, use M15 only:", e)
+        return True
+
 if MODE == "test":
     for symbol in SYMBOLS:
         get_candles(symbol)
-    print("TEST DONE: MT5 M15 candle check only, no trade")
+        get_candles(symbol, hours=48, timeframe="M5")
+    print("TEST DONE: M15 + M5 candle check only, no trade")
     exit()
+
 if MODE == "report":
     daily_report()
     exit()
-print("Breakeven manager OFF")
-minute = datetime.now(timezone.utc).minute
-if MODE != "force" and minute % 15 not in (3, 4, 5, 6, 7):
-    exit(print(f"Off-signal minute {minute}, signal check skip"))
+
+print("ICT + SMC Gold bot start")
 if MODE != "force" and cooldown_active():
     exit(print("Cooldown active"))
 if MODE != "force" and daily_limit_hit():
     exit(print("Daily limit hit, bot rest till tomorrow"))
+
 for symbol in SYMBOLS:
     if MODE != "force" and not session_open(symbol):
-        print(symbol, "Session closed, skip")
-        continue
+        print(symbol, "Outside kill zone, skip"); continue
     candles_all = get_candles(symbol)
-    candle_time = parse_time(candles_all[-1]["datetime"])
-    candle_age = (datetime.now(timezone.utc) - candle_time).total_seconds() / 60
-    print(symbol, "Last candle:", candles_all[-1]["datetime"], "Age mins:", round(candle_age, 1))
+    candle_age = (datetime.now(timezone.utc) - parse_time(candles_all[-1]["datetime"])).total_seconds() / 60
+    print(symbol, "Last candle age mins:", round(candle_age, 1))
     if MODE != "force" and candle_age > 45:
-        print(symbol, "BLOCK: stale candle / market close")
-        continue
+        print(symbol, "BLOCK: stale candle"); continue
     candles_1h = resample(candles_all, 60)[:-1]
-    candles_4h = resample(candles_all, 240)[:-1]
     candles = candles_all[-200:-1]
-    if len(candles) < 100 or len(candles_1h) < 60 or len(candles_4h) < 60:
-        print(symbol, "BLOCK: candle history no reach")
-        continue
     price = float(candles_all[-1]["close"])
-    closed_close = float(candles[-1]["close"])
-    prices = [float(c["close"]) for c in candles]
-    prices_1h = [float(c["close"]) for c in candles_1h]
-    prices_4h = [float(c["close"]) for c in candles_4h]
-    ema21 = ema(prices, 21)
-    trend_1h_up = prices_1h[-1] > ema(prices_1h, 50)
-    trend_1h_down = prices_1h[-1] < ema(prices_1h, 50)
-    trend_4h_up = prices_4h[-1] > ema(prices_4h, 50)
-    trend_4h_down = prices_4h[-1] < ema(prices_4h, 50)
-    rsi_value = rsi(prices)
-    atr = atr_value(candles, 14)
-    adx_value = adx(candles)
-    adx_prev = adx(candles[:-4])
-    swing_high = max(float(c["high"]) for c in candles[-21:-1])
-    swing_low = min(float(c["low"]) for c in candles[-21:-1])
-    bounce_up, bounce_down, body_pct = bounce_direction(candles, ema21, atr)
-    distance = abs(closed_close - ema21) / atr if atr else 99
-    decimals = 2 if symbol == "XAU/USD" else 3
-    fmt = lambda x: f"{x:.{decimals}f}"
-    print(symbol, fmt(price), "CLOSED:", fmt(closed_close), "4H:", "UP" if trend_4h_up else "DOWN", "1H:", "UP" if trend_1h_up else "DOWN", "EMA21:", fmt(ema21), "DIST_ATR:", round(distance, 2), "ADX:", round(adx_value, 1), "ADX_PREV:", round(adx_prev, 1), "RSI:", round(rsi_value, 1), "ATR:", fmt(atr), "BODY_PCT:", round(body_pct, 1), "BOUNCE_UP:", bounce_up, "BOUNCE_DOWN:", bounce_down)
-    if abs(price - closed_close) > atr * 0.35:
-        print(symbol, "BLOCK: price don move from closed candle", round(abs(price - closed_close) / atr, 2), "ATR")
-        continue
-    direction = None
-    reasons = []
-    if trend_4h_up and trend_1h_up and closed_close > ema21 and distance <= 1.0 and adx_value >= 28 and bounce_up and not bounce_down:
-        direction = "BUY"
-    elif trend_4h_down and trend_1h_down and closed_close < ema21 and distance <= 1.0 and adx_value >= 28 and bounce_down and not bounce_up:
-        direction = "SELL"
-    else:
-        if not ((trend_4h_up and trend_1h_up) or (trend_4h_down and trend_1h_down)):
-            reasons.append("4H/1H trend no align")
-        if adx_value < 28:
-            reasons.append(f"ADX {adx_value:.1f} below 28")
-        if body_pct < 30:
-            reasons.append(f"Bounce body {body_pct:.1f}% below 30%")
-        if not bounce_up and not bounce_down:
-            reasons.append("No EMA21 bounce trigger")
-        if bounce_up and bounce_down:
-            reasons.append("Bounce conflict")
-        if distance > 1.0:
-            reasons.append(f"Price chase EMA21 distance {distance:.2f} ATR")
-        if trend_4h_up and trend_1h_up and closed_close <= ema21:
-            reasons.append("BUY trend but closed price below EMA21")
-        if trend_4h_down and trend_1h_down and closed_close >= ema21:
-            reasons.append("SELL trend but closed price above EMA21")
-        print(symbol, "NO TRADE:", "; ".join(reasons) if reasons else "Gate no complete")
-        early_buy = trend_4h_up and trend_1h_up and closed_close > ema21 and distance <= 1.0 and bounce_up and not bounce_down
-        early_sell = trend_4h_down and trend_1h_down and closed_close < ema21 and distance <= 1.0 and bounce_down and not bounce_up
-        if (early_buy or early_sell) and adx_prev < 22 <= adx_value < 28:
-            early_dir = "BUY" if early_buy else "SELL"
-            send_telegram(f"👀 EARLY ALERT - NO TRADE\n\nPair: {symbol}\nDirection: {early_dir}\nPrice: {fmt(price)}\nADX: {adx_prev:.1f} -> {adx_value:.1f} (cross 22, rising)\nBody: {body_pct:.1f}%\nEMA21 distance: {distance:.2f} ATR\n\nMain bot still dey wait ADX 28.")
-            print(symbol, "EARLY ALERT sent:", early_dir)
-        continue
+    bias = h1_bias(candles_1h)
+    setup = find_setup(candles, bias)
+    print(symbol, price, "H1 bias:", bias, "Setup:", setup)
+    if not setup:
+        print(symbol, "NO TRADE: no sweep + CHoCH + FVG/OB retrace"); continue
+    direction = setup["direction"]; atr = setup["atr"]
+    if not m5_confirm(symbol, direction):
+        print(symbol, "WAIT: M5 entry never confirm"); continue
     if direction == "BUY":
-        recent_low = min(float(c["low"]) for c in candles[-6:])
-        sl = min(price - (atr * 1.2), recent_low - (atr * 0.2))
+        sl = setup["extreme"] - atr * 0.2
         risk = price - sl
-        tp1 = price + (risk * 1.5)
-        tp2 = price + (risk * 3.0)
-        if price < swing_high < tp1:
-            print(symbol, "BLOCK: swing high resistance dey before TP1", fmt(swing_high))
-            continue
+        tp1, tp2 = price + risk*1.5, price + risk*3
+        liquidity = max(float(x["high"]) for x in candles[-40:])
+        if price < liquidity < tp1:
+            print(symbol, "BLOCK: liquidity/resistance before TP1", liquidity); continue
     else:
-        recent_high = max(float(c["high"]) for c in candles[-6:])
-        sl = max(price + (atr * 1.2), recent_high + (atr * 0.2))
+        sl = setup["extreme"] + atr * 0.2
         risk = sl - price
-        tp1 = price - (risk * 1.5)
-        tp2 = price - (risk * 3.0)
-        if tp1 < swing_low < price:
-            print(symbol, "BLOCK: swing low support dey before TP1", fmt(swing_low))
-            continue
-    if risk > atr * 2.0:
-        print(symbol, "BLOCK: SL risk too wide", round(risk / atr, 2), "ATR")
-        continue
+        tp1, tp2 = price - risk*1.5, price - risk*3
+        liquidity = min(float(x["low"]) for x in candles[-40:])
+        if tp1 < liquidity < price:
+            print(symbol, "BLOCK: liquidity/support before TP1", liquidity); continue
+    if risk <= 0 or risk > atr * 2.5:
+        print(symbol, "BLOCK: risk no good", risk, "ATR", atr); continue
     blocked_news = news_block(symbol)
     if blocked_news:
-        print(symbol, "BLOCK: news", blocked_news)
-        continue
+        print(symbol, "BLOCK: news", blocked_news); continue
     trade1 = place_trade(symbol, direction, sl, tp1)
     if isinstance(trade1, dict) and trade1.get("skipped"):
-        print(symbol, "Trade skipped:", trade1.get("skipped"))
-        continue
+        print(symbol, "Trade skipped:", trade1.get("skipped")); continue
     trade2 = place_trade(symbol, direction, sl, tp2, allow_multiple=True)
     print(symbol, "Partial TP trades:", trade1, trade2)
-    send_telegram(f"🚨 TRADE PLACED\n\nPair: {symbol}\nDirection: {direction}\nEntry: {fmt(price)}\nSL: {fmt(sl)}\nTP1: {fmt(tp1)}\nTP2: {fmt(tp2)}\n\nTrend: 4H + 1H aligned ✅\nTrigger: EMA21 Bounce ✅\nBody: {body_pct:.1f}% (30%+)\nADX: {adx_value:.1f} (28+)\nRSI: {rsi_value:.1f} (info only)\nEMA21 distance: {distance:.2f} ATR\nNews: Clear ✅\nLot: 0.01 x2 (Partial TP)\nBE: OFF")
+    send_telegram(f"🚨 ICT + SMC TRADE\n\nPair: {symbol}\nDirection: {direction}\nEntry: {price:.2f}\nSL: {sl:.2f}\nTP1: {tp1:.2f}\nTP2: {tp2:.2f}\n\nH1 Bias: {bias} ✅\nLiquidity Sweep: {setup['sweep_level']:.2f} ✅\nCHoCH/MSS: {setup['choch']:.2f} ✅\nFVG/OB Zone: {setup['zone'][0]:.2f} - {setup['zone'][1]:.2f} ✅\nM5 Confirm: ✅\nKill Zone: ✅\nNews: Clear ✅\nLot: 0.01 x2")
     break
