@@ -45,7 +45,6 @@ def get_candles(headers, account_id, timeframe="M15", hours=None):
     return candles
 
 def m5_confirm(m5, times, m15_close_time, direction):
-    # Last M5 candle wey don close by M15 close time. No lookahead.
     idx = bisect.bisect_right(times, m15_close_time - timedelta(minutes=5)) - 1
     if idx < 3:
         return False
@@ -118,7 +117,11 @@ def kill_zone(dt):
 
 headers, account_id = session()
 candles = get_candles(headers, account_id, "M15", HOURS)
-m5 = get_candles(headers, account_id, "M5", HOURS)
+try:
+    m5 = get_candles(headers, account_id, "M5", HOURS)
+except Exception as e:
+    print("M5 full period fail, use 4320 hours:", e)
+    m5 = get_candles(headers, account_id, "M5", 4320)
 m5_times = [c["datetime"] for c in m5]
 split_time = candles[-1]["datetime"] - timedelta(days=180)
 
@@ -127,17 +130,16 @@ def simulate(use_m5=True, midpoint_entry=False):
     while i < len(candles)-1:
         if not kill_zone(candles[i]["datetime"]):
             i += 1; continue
+        if use_m5 and candles[i]["datetime"] < m5[0]["datetime"]:
+            i += 1; continue
         setup = find_setup(candles[i-199:i+1])
         if not setup:
             i += 1; continue
-
         buy = setup["direction"] == "BUY"
         zone_low, zone_high = setup["zone"]
         zone_mid = (zone_low + zone_high) / 2
         entry_i = None
-
         if midpoint_entry:
-            # Setup confirm for candle i close. Entry search start i+1, no lookahead.
             for j in range(i+1, min(len(candles)-1, i+17)):
                 if not kill_zone(candles[j]["datetime"]):
                     continue
@@ -158,18 +160,14 @@ def simulate(use_m5=True, midpoint_entry=False):
             if use_m5 and not m5_confirm(m5, m5_times, close_time, setup["direction"]):
                 i += 1; continue
             entry_i = i
-
-        # Live bot na market order after confirmation, entry na that candle close
         entry = candles[entry_i]["close"]
         sl = setup["extreme"]-setup["atr"]*0.2 if buy else setup["extreme"]+setup["atr"]*0.2
         risk = entry-sl if buy else sl-entry
         if risk <= 0 or risk > setup["atr"]*2.5:
             i = entry_i + 1; continue
-
         tp1 = entry+risk*1.5 if buy else entry-risk*1.5
         tp2 = entry+risk*3 if buy else entry-risk*3
         result, exit_i, hit_tp1, r = "OPEN", entry_i, False, 0
-
         for j in range(entry_i+1, min(len(candles), entry_i+97)):
             h, l = candles[j]["high"], candles[j]["low"]
             if (l <= sl if buy else h >= sl):
@@ -183,14 +181,7 @@ def simulate(use_m5=True, midpoint_entry=False):
                 hit_tp1 = True
         else:
             exit_i = min(len(candles)-1, entry_i+96)
-
-        trades.append({
-            "time": candles[entry_i]["datetime"],
-            "direction": setup["direction"],
-            "session": kill_zone(candles[entry_i]["datetime"]),
-            "result": result,
-            "r": (r - SPREAD_R) if result != "OPEN" else 0
-        })
+        trades.append({"time": candles[entry_i]["datetime"], "direction": setup["direction"], "session": kill_zone(candles[entry_i]["datetime"]), "result": result, "r": (r - SPREAD_R) if result != "OPEN" else 0})
         i = exit_i + 2
     return trades
 
