@@ -46,3 +46,4 @@
 {"time_utc": "2026-12-30T10:05:17.870312+00:00", "event": "TRADE_OPEN_MANAGER_ONLY", "open_count": 2}
 {"time_utc": "2026-12-30T10:10:19.489443+00:00", "event": "TRADE_OPEN_MANAGER_ONLY", "open_count": 2}
 {"time_utc": "2026-12-30T10:15:21.190871+00:00", "event": "NO_SETUP", "symbol": "XAU/USD", "price": 3550.5, "bias": null}
+{"time_utc": "2026-12-30T10:20:23.789709+00:00", "event": "NOT_FIRST_RUN_MANAGEMENT_ONLY", "minute": 20}
