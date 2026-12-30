@@ -216,13 +216,12 @@ variants = [
     ("3 N2 + look36", dict(**n2, lookback=36)),
     ("4 N2 + risk3.0", dict(**n2, risk_cap=3.0)),
     ("5 M6 Midpoint look36 9-12", dict(**m6)),
-    ("6 M6 + 8-12", dict(**m6, start_hour=8)),
+    ("6 M6 + 8-12", {**m6, "start_hour": 8}),
     ("7 M6 + risk3.0", dict(**m6, risk_cap=3.0)),
     ("8 Live Midpoint 9-12 look18", dict(entry_mode="midpoint", m5_mode="strict")),
     ("9 NormalStrict 8-12", dict(entry_mode="normal", m5_mode="strict", start_hour=8)),
-    ("10 NormalBreak1 8-12+H1skip", dict(**n2)),
 ]
-lines = [summary(name, simulate(**kwargs)) for name, kwargs in variants[:9]]
+lines = [summary(name, simulate(**kwargs)) for name, kwargs in variants]
 msg = (f"🔍 V10 FINAL COMBO + STABILITY - London + BE\n"
        f"Period: {start_time.date()} to {candles[-1]['datetime'].date()} | Split: {split_time.date()} | Spread -0.05R\n\n"
        + "\n\n".join(lines))
