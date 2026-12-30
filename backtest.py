@@ -123,7 +123,15 @@ m5_times = [c["datetime"] for c in m5]
 start_time = m5[0]["datetime"]
 split_time = start_time + (candles[-1]["datetime"] - start_time) / 2
 
-def simulate(start_hour=8, end_hour=12, max_disp_age=None, zone_tol=0.3, lookback=36, risk_cap=2.5):
+def first_confirm(i, direction, start_hour, end_hour):
+    close = candles[i]["datetime"] + timedelta(minutes=15)
+    for mins in (0, 5, 10):
+        t = close + timedelta(minutes=mins)
+        if in_session(t, start_hour, end_hour) and m5_confirm(m5, m5_times, t, direction):
+            return m5[bisect.bisect_left(m5_times, t) - 1]["close"]
+    return None
+
+def simulate(start_hour=8, end_hour=12, max_disp_age=None, zone_tol=0.3, lookback=36, risk_cap=2.5, live_timing=False):
     trades, i = [], 200
     while i < len(candles)-1:
         if not in_session(candles[i]["datetime"], start_hour, end_hour) or candles[i]["datetime"] < start_time:
@@ -133,11 +141,16 @@ def simulate(start_hour=8, end_hour=12, max_disp_age=None, zone_tol=0.3, lookbac
             i += 1; continue
         if max_disp_age is not None and setup["disp_age"] > max_disp_age:
             i += 1; continue
-        close_time = candles[i]["datetime"] + timedelta(minutes=15)
-        if not m5_confirm(m5, m5_times, close_time, setup["direction"]):
-            i += 1; continue
+        if live_timing:
+            entry = first_confirm(i, setup["direction"], start_hour, end_hour)
+            if entry is None:
+                i += 1; continue
+        else:
+            close_time = candles[i]["datetime"] + timedelta(minutes=15)
+            if not m5_confirm(m5, m5_times, close_time, setup["direction"]):
+                i += 1; continue
+            entry = candles[i]["close"]
         buy = setup["direction"] == "BUY"
-        entry = candles[i]["close"]
         sl = setup["extreme"]-setup["atr"]*0.2 if buy else setup["extreme"]+setup["atr"]*0.2
         risk = entry-sl if buy else sl-entry
         if risk <= 0 or risk > setup["atr"]*risk_cap:
@@ -176,24 +189,23 @@ def summary(name, trades):
     rate = wins/len(closed)*100 if closed else 0
     first = [t for t in closed if t["time"] < split_time]
     second = [t for t in closed if t["time"] >= split_time]
+    print("\nTRADE LIST:", name)
+    for t in closed:
+        print(t["time"], t["direction"], t["result"], f'{t["r"]:+.2f}R')
     return (f"{name}: {len(closed)} trades, {wins}W/{losses}L, {rate:.1f}%, {total:+.2f}R, MaxDD {max_drawdown(closed):.2f}R\n"
             f"  FirstHalf {len(first)}/{sum(t['r'] for t in first):+.2f}R | SecondHalf {len(second)}/{sum(t['r'] for t in second):+.2f}R")
 
 variants = [
-    ("1 Baseline 8-12", dict(start_hour=8, end_hour=12)),
-    ("2 Session 8-16", dict(start_hour=8, end_hour=16)),
-    ("3 Session 7-16", dict(start_hour=7, end_hour=16)),
-    ("4 Session 8-12 + age<=8", dict(start_hour=8, end_hour=12, max_disp_age=8)),
-    ("5 Session 8-12 + age<=12", dict(start_hour=8, end_hour=12, max_disp_age=12)),
-    ("6 Session 8-16 + age<=8", dict(start_hour=8, end_hour=16, max_disp_age=8)),
-    ("7 Session 8-16 + age<=12", dict(start_hour=8, end_hour=16, max_disp_age=12)),
-    ("8 Session 7-16 + age<=12", dict(start_hour=7, end_hour=16, max_disp_age=12)),
+    ("1 Baseline age<15 single-check", dict(max_disp_age=14)),
+    ("2 LiveTiming age<15 three-checks", dict(max_disp_age=14, live_timing=True)),
+    ("3 Baseline no-age single-check", dict()),
+    ("4 LiveTiming no-age three-checks", dict(live_timing=True)),
 ]
 lines = [summary(name, simulate(**kwargs)) for name, kwargs in variants]
-msg = (f"🔍 SESSION + AGE TEST - V10 NormalBreak1 look36 zone0.3 + BE\n"
+msg = (f"🔍 LIVE TIMING TEST - V10 NormalBreak1 London 8-12 look36 zone0.3 + BE\n"
        f"Period: {start_time.date()} to {candles[-1]['datetime'].date()} | Split: {split_time.date()} | Spread -0.05R\n\n"
        + "\n\n".join(lines))
-print(msg)
+print("\n" + msg)
 try:
     send_telegram(msg)
 except Exception as e:
