@@ -253,24 +253,28 @@ def daily_limit_hit():
         return True
 
 def cooldown_active():
+    """30 mins cooldown from last CLOSE time, no be open time."""
     try:
         headers, account_id = tickerall_session()
-        positions = [p for p in get_positions(headers, account_id) if is_our_trade(p)]
         trades = get_history_trades(headers, account_id)
-        times = []
-        for t in list(positions) + list(trades):
+        close_times = []
+        for t in trades:
             if not isinstance(t, dict):
                 continue
-            raw = t.get("openTime") or t.get("openedAt") or t.get("open_time") or t.get("brokerOpenTime") or t.get("closeTime") or t.get("closedAt") or t.get("time")
+            raw = t.get("closeTime") or t.get("closedAt") or t.get("close_time") or t.get("brokerCloseTime")
             if raw:
                 try:
-                    times.append(parse_time(raw))
+                    close_times.append(parse_time(raw))
                 except Exception:
                     pass
-        if not times:
+        if trades and not close_times:
+            print("Cooldown check: history dey but closeTime missing, block for safety")
+            return True
+        if not close_times:
+            print("Cooldown check: no closed trade history")
             return False
-        age = (datetime.now(timezone.utc) - max(times)).total_seconds()
-        print(f"Cooldown check: last trade {int(age/60)} mins ago")
+        age = (datetime.now(timezone.utc) - max(close_times)).total_seconds()
+        print(f"Cooldown check: last close {int(age/60)} mins ago")
         return age < 1800
     except Exception as e:
         print("Cooldown check error, block for safety:", e)
@@ -487,7 +491,7 @@ if MODE == "report":
     daily_report()
     exit()
 
-print("ICT + SMC Gold bot start - V10 NormalBreak1 London 8-12 look36 + BE + EarlyCancel + FirstRunEntry + ZoneTolFix")
+print("ICT + SMC Gold bot start - V10 NormalBreak1 London 8-12 look36 + BE + EarlyCancel + FirstRunEntry + ZoneTolFix + CooldownFix")
 open_count = manage_breakeven()
 if open_count < 0:
     log_journal("BE_ERROR_BLOCK")
