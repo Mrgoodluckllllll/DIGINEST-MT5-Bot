@@ -123,6 +123,7 @@ except Exception as e:
     m5 = get_candles(headers, account_id, "M5", 4320)
 m5_times = [c["datetime"] for c in m5]
 start_time = m5[0]["datetime"]
+split_time = start_time + (candles[-1]["datetime"] - start_time) / 2
 
 def simulate(entry_mode="midpoint", m5_mode="strict", start_hour=9, end_hour=12, lookback=18, risk_cap=2.5):
     trades, i = [], 200
@@ -182,7 +183,7 @@ def simulate(entry_mode="midpoint", m5_mode="strict", start_hour=9, end_hour=12,
                 hit_tp1 = True
         else:
             exit_i = min(len(candles)-1, entry_i+96)
-        trades.append({"direction": setup["direction"], "result": result, "r": (r - SPREAD_R) if result != "OPEN" else 0})
+        trades.append({"time": candles[entry_i]["datetime"], "direction": setup["direction"], "result": result, "r": (r - SPREAD_R) if result != "OPEN" else 0})
         i = exit_i + 2
     return trades
 
@@ -202,31 +203,29 @@ def summary(name, trades):
     losses = sum(1 for t in closed if t["r"] < 0)
     total = sum(t["r"] for t in closed)
     rate = wins/len(closed)*100 if closed else 0
-    per_trade = total/len(closed) if closed else 0
-    return f"{name}: {len(closed)} trades, {wins}W/{losses}L, {rate:.1f}%, {total:+.2f}R, {per_trade:+.2f}R/trade, MaxDD {max_drawdown(closed):.2f}R"
+    first = [t for t in closed if t["time"] < split_time]
+    second = [t for t in closed if t["time"] >= split_time]
+    return (f"{name}: {len(closed)} trades, {wins}W/{losses}L, {rate:.1f}%, {total:+.2f}R, MaxDD {max_drawdown(closed):.2f}R\n"
+            f"  FirstHalf {len(first)}/{sum(t['r'] for t in first):+.2f}R | SecondHalf {len(second)}/{sum(t['r'] for t in second):+.2f}R")
 
-mid = dict(entry_mode="midpoint", m5_mode="strict")
-normal = dict(entry_mode="normal", m5_mode="break1")
+n2 = dict(entry_mode="normal", m5_mode="break1", start_hour=8, end_hour=12)
+m6 = dict(entry_mode="midpoint", m5_mode="strict", start_hour=9, end_hour=12, lookback=36)
 variants = [
-    ("M1 Midpoint 9-12 base", dict(**mid)),
-    ("M2 Midpoint 8-12", dict(**mid, start_hour=8)),
-    ("M3 Midpoint 9-13", dict(**mid, end_hour=13)),
-    ("M4 Midpoint 8-13", dict(**mid, start_hour=8, end_hour=13)),
-    ("M5 Midpoint look24", dict(**mid, lookback=24)),
-    ("M6 Midpoint look36", dict(**mid, lookback=36)),
-    ("M7 Midpoint risk3.0", dict(**mid, risk_cap=3.0)),
-    ("N1 NormalBreak1 9-12 base", dict(**normal)),
-    ("N2 NormalBreak1 8-12", dict(**normal, start_hour=8)),
-    ("N3 NormalBreak1 9-13", dict(**normal, end_hour=13)),
-    ("N4 NormalBreak1 8-13", dict(**normal, start_hour=8, end_hour=13)),
-    ("N5 NormalBreak1 look24", dict(**normal, lookback=24)),
-    ("N6 NormalBreak1 look36", dict(**normal, lookback=36)),
-    ("N7 NormalBreak1 risk3.0", dict(**normal, risk_cap=3.0)),
+    ("1 N2 NormalBreak1 8-12", dict(**n2)),
+    ("2 N2 + look24", dict(**n2, lookback=24)),
+    ("3 N2 + look36", dict(**n2, lookback=36)),
+    ("4 N2 + risk3.0", dict(**n2, risk_cap=3.0)),
+    ("5 M6 Midpoint look36 9-12", dict(**m6)),
+    ("6 M6 + 8-12", dict(**m6, start_hour=8)),
+    ("7 M6 + risk3.0", dict(**m6, risk_cap=3.0)),
+    ("8 Live Midpoint 9-12 look18", dict(entry_mode="midpoint", m5_mode="strict")),
+    ("9 NormalStrict 8-12", dict(entry_mode="normal", m5_mode="strict", start_hour=8)),
+    ("10 NormalBreak1 8-12+H1skip", dict(**n2)),
 ]
-lines = [summary(name, simulate(**kwargs)) for name, kwargs in variants]
-msg = (f"🔍 V9 SESSION/LOOKBACK TEST - London + BE\n"
-       f"Period: {start_time.date()} to {candles[-1]['datetime'].date()} | Spread -0.05R\n\n"
-       + "\n".join(lines))
+lines = [summary(name, simulate(**kwargs)) for name, kwargs in variants[:9]]
+msg = (f"🔍 V10 FINAL COMBO + STABILITY - London + BE\n"
+       f"Period: {start_time.date()} to {candles[-1]['datetime'].date()} | Split: {split_time.date()} | Spread -0.05R\n\n"
+       + "\n\n".join(lines))
 print(msg)
 try:
     send_telegram(msg)
