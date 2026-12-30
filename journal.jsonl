@@ -27,3 +27,4 @@
 {"time_utc": "2026-12-30T08:30:23.179095+00:00", "event": "WATCH", "symbol": "XAU/USD", "price": 3558.0, "bias": "SELL", "direction": "BUY", "midpoint": 3552.52, "zone": [3549.66, 3555.39], "sweep": 3547.73, "choch": 3556.15, "atr": 5.61, "disp_age": 13}
 {"time_utc": "2026-12-30T08:35:19.691165+00:00", "event": "WATCH", "symbol": "XAU/USD", "price": 3556.12, "bias": "SELL", "direction": "BUY", "midpoint": 3552.52, "zone": [3549.66, 3555.39], "sweep": 3547.73, "choch": 3556.15, "atr": 5.61, "disp_age": 13}
 {"time_utc": "2026-12-30T08:40:19.040656+00:00", "event": "WATCH", "symbol": "XAU/USD", "price": 3556.55, "bias": "SELL", "direction": "BUY", "midpoint": 3552.52, "zone": [3549.66, 3555.39], "sweep": 3547.73, "choch": 3556.15, "atr": 5.61, "disp_age": 13}
+{"time_utc": "2026-12-30T08:45:29.567870+00:00", "event": "M5_REJECT", "symbol": "XAU/USD", "price": 3555.64, "bias": "SELL", "direction": "BUY", "midpoint": 3552.52, "atr": 5.41}
