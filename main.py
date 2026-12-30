@@ -145,7 +145,6 @@ def manage_breakeven():
         if sl == 0 or tp == 0 or abs(sl-entry) < 0.01:
             print("BE manager: SL already BE or no SL/TP")
             return 1
-        # TP2 runner: TP distance about 3R, SL distance 1R. TP1 leg na 1.5R.
         ratio = abs(tp-entry) / abs(entry-sl)
         print(f"BE manager: ticket {ticket}, entry {entry}, SL {sl}, TP {tp}, ratio {ratio:.2f}")
         if ratio < 2:
@@ -200,7 +199,6 @@ def get_spread(symbol):
     return None, None, None
 
 def session_open(symbol):
-    # V10 winner: London 8am-12pm Lagos only, no New York
     lagos = datetime.now(timezone.utc) + timedelta(hours=1)
     if lagos.weekday() >= 5:
         return False
@@ -394,7 +392,6 @@ def find_setup(c):
     watch = None
     for direction in ("BUY", "SELL"):
         buy = direction == "BUY"
-        # V10 winner: lookback 36
         for s in range(max(5, len(c)-36), len(c)-2):
             prior = [x for x in (lows if buy else highs) if x[0] < s-1]
             opp = [x for x in (highs if buy else lows) if x[0] < s]
@@ -429,17 +426,24 @@ def find_setup(c):
             midpoint = (zone_low + zone_high) / 2
             in_zone = zone_low - atr*0.3 <= price <= zone_high + atr*0.3
             candidate = {"direction": direction, "atr": atr, "extreme": extreme, "zone": (zone_low, zone_high), "midpoint": midpoint, "sweep_level": level, "choch": choch, "disp_age": len(c) - 1 - disp}
-            # V10 winner: normal entry when price in zone, no midpoint wait
             if in_zone:
+                # Fix 1: old setup no fit enter, even if price enter zone late
+                if candidate["disp_age"] >= 15:
+                    print(f"Early cancel {direction} in zone: age {candidate['disp_age']}")
+                    continue
                 return candidate
             waiting = price > midpoint if buy else price < midpoint
-            if waiting and watch is None:
-                candidate["watch"] = True
-                watch = candidate
+            if waiting:
+                distance = price - zone_high if buy else zone_low - price
+                if candidate["disp_age"] >= 15 or distance > 8:
+                    print(f"Early cancel {direction}: age {candidate['disp_age']}, distance {distance:.2f}")
+                    continue
+                if watch is None:
+                    candidate["watch"] = True
+                    watch = candidate
     return watch
 
 def m5_confirm(symbol, direction):
-    # V10 winner: M5 break1, break previous M5 candle only
     try:
         m5 = get_candles(symbol, hours=48, timeframe="M5")[:-1]
         last, prev = m5[-1], m5[-2]
@@ -480,8 +484,12 @@ if MODE == "report":
     daily_report()
     exit()
 
-print("ICT + SMC Gold bot start - V10 NormalBreak1 London 8-12 look36 + BE")
+print("ICT + SMC Gold bot start - V10 NormalBreak1 London 8-12 look36 + BE + EarlyCancel")
 open_count = manage_breakeven()
+# Fix 2: if BE manager error, stop this run for safety
+if open_count < 0:
+    log_journal("BE_ERROR_BLOCK")
+    exit(print("BE manager error, bot stop this run for safety"))
 if open_count > 0:
     log_journal("TRADE_OPEN_MANAGER_ONLY", open_count=open_count)
     exit(print("Trade already open, manager done, no new signal"))
