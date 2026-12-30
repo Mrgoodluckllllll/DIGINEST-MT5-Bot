@@ -424,7 +424,11 @@ def find_setup(c):
             if not valid:
                 continue
             midpoint = (zone_low + zone_high) / 2
-            in_zone = zone_low - atr*0.3 <= price <= zone_high + atr*0.3
+            # Zone tolerance fix: chase side tight 0.1 ATR, deep side 0.3 ATR
+            if buy:
+                in_zone = zone_low - atr*0.3 <= price <= zone_high + atr*0.1
+            else:
+                in_zone = zone_low - atr*0.1 <= price <= zone_high + atr*0.3
             candidate = {"direction": direction, "atr": atr, "extreme": extreme, "zone": (zone_low, zone_high), "midpoint": midpoint, "sweep_level": level, "choch": choch, "disp_age": len(c) - 1 - disp}
             if in_zone:
                 if candidate["disp_age"] >= 15:
@@ -483,7 +487,7 @@ if MODE == "report":
     daily_report()
     exit()
 
-print("ICT + SMC Gold bot start - V10 NormalBreak1 London 8-12 look36 + BE + EarlyCancel + FirstRunEntry")
+print("ICT + SMC Gold bot start - V10 NormalBreak1 London 8-12 look36 + BE + EarlyCancel + FirstRunEntry + ZoneTolFix")
 open_count = manage_breakeven()
 if open_count < 0:
     log_journal("BE_ERROR_BLOCK")
@@ -546,6 +550,12 @@ for symbol in SYMBOLS:
         log_journal("SPREAD_BLOCK", symbol=symbol, price=price, direction=direction, spread=spread, bid=bid, ask=ask, max_spread=MAX_SPREAD)
         print(symbol, "BLOCK: spread too wide", spread); continue
     entry = ask if direction == "BUY" else bid
+    # Entry chase guard: live entry no fit pass zone chase side + 0.1 ATR
+    zone_low, zone_high = setup["zone"]
+    chase = entry > zone_high + atr*0.1 if direction == "BUY" else entry < zone_low - atr*0.1
+    if chase:
+        log_journal("ENTRY_CHASE_BLOCK", symbol=symbol, price=price, entry=entry, direction=direction, zone=[round(zone_low, 2), round(zone_high, 2)], atr=round(atr, 2))
+        print(symbol, "BLOCK: entry don chase pass zone", entry, "zone", zone_low, zone_high); continue
     if direction == "BUY":
         sl = setup["extreme"] - atr * 0.2
         risk = entry - sl
