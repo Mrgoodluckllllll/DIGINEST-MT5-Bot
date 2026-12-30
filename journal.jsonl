@@ -113,3 +113,4 @@
 {"time_utc": "2026-12-30T15:40:24.086761+00:00", "event": "NOT_FIRST_RUN_MANAGEMENT_ONLY", "minute": 40}
 {"time_utc": "2026-12-30T15:45:18.473548+00:00", "event": "OUTSIDE_KILL_ZONE", "symbol": "XAU/USD"}
 {"time_utc": "2026-12-30T15:50:21.174894+00:00", "event": "NOT_FIRST_RUN_MANAGEMENT_ONLY", "minute": 50}
+{"time_utc": "2026-12-30T15:55:17.831985+00:00", "event": "NOT_FIRST_RUN_MANAGEMENT_ONLY", "minute": 55}
