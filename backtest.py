@@ -223,4 +223,7 @@ msg = (f"🔍 V6 PROPER BACKTEST (spread -0.05R/trade)\n"
        f"M5: {m5[0]['datetime'].date()} to {m5[-1]['datetime'].date()} ({len(m5)} candles)\n"
        f"Split: {split_time.date()}\n\n" + "\n\n".join(lines))
 print(msg)
-send_telegram(msg)
+try:
+    send_telegram(msg)
+except Exception as e:
+    print("Telegram send fail, result dey log above:", e)
