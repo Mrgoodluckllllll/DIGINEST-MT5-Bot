@@ -72,7 +72,7 @@ def swings(c):
             lows.append((i, c[i]["low"]))
     return highs, lows
 
-def find_setup(c, lookback=18, risk_cap=2.5):
+def find_setup(c, lookback=36, risk_cap=2.5, zone_tol=0.3):
     a = atr(c); highs, lows = swings(c); price = c[-1]["close"]
     for direction in ("BUY", "SELL"):
         buy = direction == "BUY"
@@ -103,7 +103,8 @@ def find_setup(c, lookback=18, risk_cap=2.5):
             est_sl = extreme-a*0.2 if buy else extreme+a*0.2
             if abs(est_entry-est_sl) > a*risk_cap:
                 continue
-            if zone_low-a*0.3 <= price <= zone_high+a*0.3 and (price > extreme if buy else price < extreme):
+            # Zone tolerance test: 0.3 = current V10, 0.1 = small, 0 = strict inside zone
+            if zone_low-a*zone_tol <= price <= zone_high+a*zone_tol and (price > extreme if buy else price < extreme):
                 return {"direction": direction, "atr": a, "extreme": extreme, "zone": (zone_low, zone_high)}
     return None
 
@@ -125,14 +126,14 @@ m5_times = [c["datetime"] for c in m5]
 start_time = m5[0]["datetime"]
 split_time = start_time + (candles[-1]["datetime"] - start_time) / 2
 
-def simulate(entry_mode="midpoint", m5_mode="strict", start_hour=9, end_hour=12, lookback=18, risk_cap=2.5):
+def simulate(entry_mode="normal", m5_mode="break1", start_hour=8, end_hour=12, lookback=36, risk_cap=2.5, zone_tol=0.3):
     trades, i = [], 200
     while i < len(candles)-1:
         if not in_session(candles[i]["datetime"], start_hour, end_hour):
             i += 1; continue
         if candles[i]["datetime"] < start_time:
             i += 1; continue
-        setup = find_setup(candles[i-199:i+1], lookback, risk_cap)
+        setup = find_setup(candles[i-199:i+1], lookback, risk_cap, zone_tol)
         if not setup:
             i += 1; continue
         buy = setup["direction"] == "BUY"
@@ -208,21 +209,14 @@ def summary(name, trades):
     return (f"{name}: {len(closed)} trades, {wins}W/{losses}L, {rate:.1f}%, {total:+.2f}R, MaxDD {max_drawdown(closed):.2f}R\n"
             f"  FirstHalf {len(first)}/{sum(t['r'] for t in first):+.2f}R | SecondHalf {len(second)}/{sum(t['r'] for t in second):+.2f}R")
 
-n2 = dict(entry_mode="normal", m5_mode="break1", start_hour=8, end_hour=12)
-m6 = dict(entry_mode="midpoint", m5_mode="strict", start_hour=9, end_hour=12, lookback=36)
 variants = [
-    ("1 N2 NormalBreak1 8-12", dict(**n2)),
-    ("2 N2 + look24", dict(**n2, lookback=24)),
-    ("3 N2 + look36", dict(**n2, lookback=36)),
-    ("4 N2 + risk3.0", dict(**n2, risk_cap=3.0)),
-    ("5 M6 Midpoint look36 9-12", dict(**m6)),
-    ("6 M6 + 8-12", {**m6, "start_hour": 8}),
-    ("7 M6 + risk3.0", dict(**m6, risk_cap=3.0)),
-    ("8 Live Midpoint 9-12 look18", dict(entry_mode="midpoint", m5_mode="strict")),
-    ("9 NormalStrict 8-12", dict(entry_mode="normal", m5_mode="strict", start_hour=8)),
+    ("1 V10 zone_tol 0.3 current", dict(zone_tol=0.3)),
+    ("2 V10 zone_tol 0.2", dict(zone_tol=0.2)),
+    ("3 V10 zone_tol 0.1", dict(zone_tol=0.1)),
+    ("4 V10 STRICT zone_tol 0", dict(zone_tol=0)),
 ]
 lines = [summary(name, simulate(**kwargs)) for name, kwargs in variants]
-msg = (f"🔍 V10 FINAL COMBO + STABILITY - London + BE\n"
+msg = (f"🔍 ZONE TOLERANCE TEST - V10 NormalBreak1 London 8-12 look36 + BE\n"
        f"Period: {start_time.date()} to {candles[-1]['datetime'].date()} | Split: {split_time.date()} | Spread -0.05R\n\n"
        + "\n\n".join(lines))
 print(msg)
