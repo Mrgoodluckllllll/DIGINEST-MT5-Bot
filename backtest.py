@@ -44,14 +44,21 @@ def get_candles(headers, account_id, timeframe="M15", hours=None):
     print(timeframe, len(candles), candles[0]["datetime"], "to", candles[-1]["datetime"])
     return candles
 
-def m5_confirm(m5, times, m15_close_time, direction):
+def m5_confirm(m5, times, m15_close_time, direction, mode="strict"):
+    if mode == "none":
+        return True
     idx = bisect.bisect_right(times, m15_close_time - timedelta(minutes=5)) - 1
     if idx < 3:
         return False
     last = m5[idx]
-    if direction == "BUY":
-        return last["close"] > last["open"] and last["close"] > max(x["high"] for x in m5[idx-3:idx])
-    return last["close"] < last["open"] and last["close"] < min(x["low"] for x in m5[idx-3:idx])
+    direction_ok = last["close"] > last["open"] if direction == "BUY" else last["close"] < last["open"]
+    if mode == "soft":
+        return direction_ok
+    if mode == "break1":
+        broke = last["close"] > m5[idx-1]["high"] if direction == "BUY" else last["close"] < m5[idx-1]["low"]
+        return direction_ok and broke
+    broke3 = last["close"] > max(x["high"] for x in m5[idx-3:idx]) if direction == "BUY" else last["close"] < min(x["low"] for x in m5[idx-3:idx])
+    return direction_ok and broke3
 
 def atr(c, period=14):
     ranges = [max(c[i]["high"]-c[i]["low"], abs(c[i]["high"]-c[i-1]["close"]), abs(c[i]["low"]-c[i-1]["close"])) for i in range(1, len(c))]
@@ -125,43 +132,73 @@ except Exception as e:
 m5_times = [c["datetime"] for c in m5]
 start_time = m5[0]["datetime"]
 
-def simulate(use_m5=True, midpoint_entry=False, london_only=False, be_after_tp1=False):
+# Build H1 candles from M15 for bias test
+h1_map = {}
+for c in candles:
+    bucket = c["datetime"].replace(minute=0, second=0, microsecond=0)
+    if bucket not in h1_map:
+        h1_map[bucket] = {"datetime": bucket, "open": c["open"], "high": c["high"], "low": c["low"], "close": c["close"]}
+    else:
+        h1_map[bucket]["high"] = max(h1_map[bucket]["high"], c["high"])
+        h1_map[bucket]["low"] = min(h1_map[bucket]["low"], c["low"])
+        h1_map[bucket]["close"] = c["close"]
+h1 = [h1_map[k] for k in sorted(h1_map)]
+h1_times = [c["datetime"] for c in h1]
+
+def h1_bias_at(dt):
+    # Only H1 candles wey don close before dt
+    idx = bisect.bisect_right(h1_times, dt - timedelta(hours=1))
+    data = h1[max(0, idx-100):idx]
+    if len(data) < 10:
+        return None
+    highs, lows = swings(data)
+    if len(highs) < 2 or len(lows) < 2:
+        return None
+    if highs[-1][1] > highs[-2][1] and lows[-1][1] > lows[-2][1]:
+        return "BUY"
+    if highs[-1][1] < highs[-2][1] and lows[-1][1] < lows[-2][1]:
+        return "SELL"
+    return None
+
+def simulate(entry_mode="normal", m5_mode="strict", use_h1=False):
+    # All V8 variants: London only + BE after TP1
     trades, i = [], 200
     while i < len(candles)-1:
-        zone_name = kill_zone(candles[i]["datetime"])
-        if not zone_name or (london_only and zone_name != "London"):
+        if kill_zone(candles[i]["datetime"]) != "London":
             i += 1; continue
         if candles[i]["datetime"] < start_time:
             i += 1; continue
         setup = find_setup(candles[i-199:i+1])
         if not setup:
             i += 1; continue
+        if use_h1 and h1_bias_at(candles[i]["datetime"] + timedelta(minutes=15)) != setup["direction"]:
+            i += 1; continue
         buy = setup["direction"] == "BUY"
         zone_low, zone_high = setup["zone"]
         zone_mid = (zone_low + zone_high) / 2
         entry_i = None
-        if midpoint_entry:
+        if entry_mode == "normal":
+            close_time = candles[i]["datetime"] + timedelta(minutes=15)
+            if not m5_confirm(m5, m5_times, close_time, setup["direction"], m5_mode):
+                i += 1; continue
+            entry_i = i
+        else:
             for j in range(i+1, min(len(candles)-1, i+17)):
-                entry_zone = kill_zone(candles[j]["datetime"])
-                if not entry_zone or (london_only and entry_zone != "London"):
+                if kill_zone(candles[j]["datetime"]) != "London":
                     continue
                 if buy and candles[j]["close"] <= setup["extreme"]:
                     break
                 if not buy and candles[j]["close"] >= setup["extreme"]:
                     break
-                if candles[j]["low"] <= zone_mid <= candles[j]["high"]:
+                touched = (candles[j]["low"] <= zone_mid <= candles[j]["high"]) if entry_mode == "midpoint" else (candles[j]["low"] <= zone_high and candles[j]["high"] >= zone_low)
+                if touched:
                     close_time = candles[j]["datetime"] + timedelta(minutes=15)
-                    if use_m5 and not m5_confirm(m5, m5_times, close_time, setup["direction"]):
+                    if not m5_confirm(m5, m5_times, close_time, setup["direction"], m5_mode):
                         continue
                     entry_i = j
                     break
             if entry_i is None:
                 i += 1; continue
-        else:
-            close_time = candles[i]["datetime"] + timedelta(minutes=15)
-            if use_m5 and not m5_confirm(m5, m5_times, close_time, setup["direction"]):
-                i += 1; continue
-            entry_i = i
         entry = candles[entry_i]["close"]
         sl = setup["extreme"]-setup["atr"]*0.2 if buy else setup["extreme"]+setup["atr"]*0.2
         risk = entry-sl if buy else sl-entry
@@ -172,14 +209,10 @@ def simulate(use_m5=True, midpoint_entry=False, london_only=False, be_after_tp1=
         result, exit_i, hit_tp1, r = "OPEN", entry_i, False, 0
         for j in range(entry_i+1, min(len(candles), entry_i+97)):
             h, l = candles[j]["high"], candles[j]["low"]
-            active_sl = entry if (be_after_tp1 and hit_tp1) else sl
+            active_sl = entry if hit_tp1 else sl
             if (l <= active_sl if buy else h >= active_sl):
-                if hit_tp1 and be_after_tp1:
-                    result, r = "TP1_THEN_BE", 0.75
-                elif hit_tp1:
-                    result, r = "TP1_THEN_SL", 0.25
-                else:
-                    result, r = "SL", -1
+                result = "TP1_THEN_BE" if hit_tp1 else "SL"
+                r = 0.75 if hit_tp1 else -1
                 exit_i = j
                 break
             if (h >= tp2 if buy else l <= tp2):
@@ -189,7 +222,7 @@ def simulate(use_m5=True, midpoint_entry=False, london_only=False, be_after_tp1=
                 hit_tp1 = True
         else:
             exit_i = min(len(candles)-1, entry_i+96)
-        trades.append({"time": candles[entry_i]["datetime"], "direction": setup["direction"], "session": kill_zone(candles[entry_i]["datetime"]), "result": result, "r": (r - SPREAD_R) if result != "OPEN" else 0})
+        trades.append({"time": candles[entry_i]["datetime"], "direction": setup["direction"], "result": result, "r": (r - SPREAD_R) if result != "OPEN" else 0})
         i = exit_i + 2
     return trades
 
@@ -203,35 +236,34 @@ def max_drawdown(trades):
         dd = max(dd, peak-equity)
     return dd
 
-def group_r(trades, key, value):
-    x = [t for t in trades if t[key] == value and t["result"] != "OPEN"]
-    return f"{value} {len(x)}/{sum(t['r'] for t in x):+.2f}R"
-
 def summary(name, trades):
     closed = [t for t in trades if t["result"] != "OPEN"]
     wins = sum(1 for t in closed if t["r"] > 0)
     losses = sum(1 for t in closed if t["r"] < 0)
     total = sum(t["r"] for t in closed)
     rate = wins/len(closed)*100 if closed else 0
+    buy = [t for t in closed if t["direction"] == "BUY"]
+    sell = [t for t in closed if t["direction"] == "SELL"]
     return (f"{name}: {len(closed)} trades, {wins}W/{losses}L, {rate:.1f}%, {total:+.2f}R, MaxDD {max_drawdown(closed):.2f}R\n"
-            f"  {group_r(closed,'session','London')} | {group_r(closed,'session','NewYork')} | {group_r(closed,'direction','BUY')} | {group_r(closed,'direction','SELL')}")
+            f"  BUY {len(buy)}/{sum(t['r'] for t in buy):+.2f}R | SELL {len(sell)}/{sum(t['r'] for t in sell):+.2f}R")
 
 variants = [
-    ("A Normal+M5", dict(use_m5=True, midpoint_entry=False)),
-    ("D Midpoint+M5 live", dict(use_m5=True, midpoint_entry=True)),
-    ("A London only", dict(use_m5=True, midpoint_entry=False, london_only=True)),
-    ("D London only", dict(use_m5=True, midpoint_entry=True, london_only=True)),
-    ("C Midpoint NO M5", dict(use_m5=False, midpoint_entry=True)),
-    ("C London NO M5", dict(use_m5=False, midpoint_entry=True, london_only=True)),
-    ("A + BE after TP1", dict(use_m5=True, midpoint_entry=False, be_after_tp1=True)),
-    ("D + BE after TP1", dict(use_m5=True, midpoint_entry=True, be_after_tp1=True)),
-    ("A London + BE", dict(use_m5=True, midpoint_entry=False, london_only=True, be_after_tp1=True)),
-    ("D London + BE", dict(use_m5=True, midpoint_entry=True, london_only=True, be_after_tp1=True)),
+    ("1 Normal+M5 strict", dict(entry_mode="normal", m5_mode="strict")),
+    ("2 Normal+M5 soft", dict(entry_mode="normal", m5_mode="soft")),
+    ("3 Normal+M5 break1", dict(entry_mode="normal", m5_mode="break1")),
+    ("4 Zone+M5 strict", dict(entry_mode="zone", m5_mode="strict")),
+    ("5 Zone+M5 soft", dict(entry_mode="zone", m5_mode="soft")),
+    ("6 Zone+M5 break1", dict(entry_mode="zone", m5_mode="break1")),
+    ("7 Midpoint+M5 soft", dict(entry_mode="midpoint", m5_mode="soft")),
+    ("8 Midpoint+M5 break1", dict(entry_mode="midpoint", m5_mode="break1")),
+    ("9 Midpoint+M5 strict live", dict(entry_mode="midpoint", m5_mode="strict")),
+    ("10 Normal strict+H1", dict(entry_mode="normal", m5_mode="strict", use_h1=True)),
+    ("11 Zone soft+H1", dict(entry_mode="zone", m5_mode="soft", use_h1=True)),
+    ("12 Normal soft+H1", dict(entry_mode="normal", m5_mode="soft", use_h1=True)),
 ]
 lines = [summary(name, simulate(**kwargs)) for name, kwargs in variants]
-msg = (f"🔍 V7 FAIR BACKTEST - same period all variants\n"
-       f"Period: {start_time.date()} to {candles[-1]['datetime'].date()}\n"
-       f"M15 candles: {len(candles)} | M5 candles: {len(m5)} | Spread -0.05R\n\n"
+msg = (f"🔍 V8 LONDON ONLY + BE AFTER TP1\n"
+       f"Period: {start_time.date()} to {candles[-1]['datetime'].date()} | Spread -0.05R\n\n"
        + "\n\n".join(lines))
 print(msg)
 try:
