@@ -69,7 +69,7 @@ def make_chart(candles, setup, price, sl=None, tp1=None, tp2=None):
         ax.axhline(tp1, color="green", linestyle=":", label="TP1")
     if tp2:
         ax.axhline(tp2, color="darkgreen", linewidth=1.5, label="TP2")
-    ax.set_title(f"XAU/USD M15 ICT + SMC {setup['direction']}")
+    ax.set_title(f"XAU/USD M15 ICT + SMC {setup['direction']} V10")
     ax.set_ylabel("Price")
     ax.grid(alpha=0.2)
     ax.legend(loc="best", fontsize=8)
@@ -115,9 +115,55 @@ def get_positions(headers, account_id):
     return positions
 
 def is_our_trade(t):
-    # Broker dey strip comment, so count all XAUUSD for this dedicated demo
     symbol = str(t.get("symbol", "")).upper().replace("/", "")
     return "XAUUSD" in symbol
+
+def first_value(data, names):
+    for name in names:
+        if data.get(name) is not None:
+            return data.get(name)
+    return None
+
+def manage_breakeven():
+    """If TP1 leg don close and only TP2 runner remain, move SL to entry."""
+    try:
+        headers, account_id = tickerall_session()
+        positions = [p for p in get_positions(headers, account_id) if isinstance(p, dict) and is_our_trade(p)]
+        print("BE manager positions:", positions)
+        if len(positions) != 1:
+            return len(positions)
+        p = positions[0]
+        ticket = first_value(p, ["ticket", "id", "positionId", "position_id"])
+        entry_raw = first_value(p, ["openPrice", "entryPrice", "priceOpen", "open_price", "entry_price", "price"])
+        sl_raw = first_value(p, ["stopLoss", "sl", "stop_loss"])
+        tp_raw = first_value(p, ["takeProfit", "tp", "take_profit"])
+        if ticket is None or entry_raw is None or sl_raw is None or tp_raw is None:
+            log_journal("BE_FIELDS_MISSING", position=str(p))
+            print("BE manager: position fields missing, no modify")
+            return 1
+        entry, sl, tp = float(entry_raw), float(sl_raw), float(tp_raw)
+        if sl == 0 or tp == 0 or abs(sl-entry) < 0.01:
+            print("BE manager: SL already BE or no SL/TP")
+            return 1
+        # TP2 runner: TP distance about 3R, SL distance 1R. TP1 leg na 1.5R.
+        ratio = abs(tp-entry) / abs(entry-sl)
+        print(f"BE manager: ticket {ticket}, entry {entry}, SL {sl}, TP {tp}, ratio {ratio:.2f}")
+        if ratio < 2:
+            print("BE manager: this na TP1 leg, no BE yet")
+            return 1
+        headers["Idempotency-Key"] = str(uuid.uuid4())
+        payload = {"stopLoss": round(entry, 2)}
+        req = urllib.request.Request(f"https://api.tickerall.com/v1/accounts/{account_id}/positions/{ticket}", data=json.dumps(payload).encode(), headers=headers, method="PATCH")
+        with urllib.request.urlopen(req, timeout=60) as r:
+            result = json.loads(r.read().decode())
+        print("BE modify result:", result)
+        log_journal("BE_SET", ticket=ticket, entry=entry, old_sl=sl, tp=tp)
+        send_telegram(f"🛡️ BREAKEVEN SET\n\nPair: XAU/USD\nTicket: {ticket}\nEntry: {entry:.2f}\nOld SL: {sl:.2f}\nNew SL: {entry:.2f}\nTP2: {tp:.2f}\n\nTP1 don hit, runner don risk-free.")
+        return 1
+    except Exception as e:
+        print("BE manager error:", e)
+        log_journal("BE_ERROR", error=str(e))
+        return -1
 
 def find_bid_ask(data):
     if isinstance(data, dict):
@@ -154,13 +200,12 @@ def get_spread(symbol):
     return None, None, None
 
 def session_open(symbol):
+    # V10 winner: London 8am-12pm Lagos only, no New York
     lagos = datetime.now(timezone.utc) + timedelta(hours=1)
     if lagos.weekday() >= 5:
         return False
     mins = lagos.hour * 60 + lagos.minute
-    london = 9 * 60 <= mins < 12 * 60
-    new_york = 14 * 60 <= mins < 17 * 60 + 30
-    return london or new_york
+    return 8 * 60 <= mins < 12 * 60
 
 def parse_time(raw):
     if isinstance(raw, (int, float)):
@@ -249,7 +294,7 @@ def place_trade(symbol, direction, sl, tp, allow_multiple=False):
     if positions and not allow_multiple:
         print(f"Skip {symbol}: trade already open", positions)
         return {"skipped": "already_open", "symbol": symbol}
-    payload = {"type": "market", "symbol": symbol.replace("/", ""), "side": direction, "volume": 0.01, "stopLoss": round(sl, 2), "takeProfit": round(tp, 2), "comment": "DIGINEST-ICT-SMC"}
+    payload = {"type": "market", "symbol": symbol.replace("/", ""), "side": direction, "volume": 0.01, "stopLoss": round(sl, 2), "takeProfit": round(tp, 2), "comment": "DIGINEST-ICT-SMC-V10"}
     req = urllib.request.Request(f"https://api.tickerall.com/v1/accounts/{account_id}/orders", data=json.dumps(payload).encode(), headers=headers, method="POST")
     with urllib.request.urlopen(req, timeout=60) as r:
         order = json.loads(r.read().decode())
@@ -349,7 +394,8 @@ def find_setup(c):
     watch = None
     for direction in ("BUY", "SELL"):
         buy = direction == "BUY"
-        for s in range(max(5, len(c)-18), len(c)-2):
+        # V10 winner: lookback 36
+        for s in range(max(5, len(c)-36), len(c)-2):
             prior = [x for x in (lows if buy else highs) if x[0] < s-1]
             opp = [x for x in (highs if buy else lows) if x[0] < s]
             if not prior or not opp:
@@ -382,9 +428,9 @@ def find_setup(c):
                 continue
             midpoint = (zone_low + zone_high) / 2
             in_zone = zone_low - atr*0.3 <= price <= zone_high + atr*0.3
-            at_midpoint = float(c[-1]["low"]) <= midpoint <= float(c[-1]["high"]) or abs(price - midpoint) <= atr * 0.15
             candidate = {"direction": direction, "atr": atr, "extreme": extreme, "zone": (zone_low, zone_high), "midpoint": midpoint, "sweep_level": level, "choch": choch, "disp_age": len(c) - 1 - disp}
-            if in_zone and at_midpoint:
+            # V10 winner: normal entry when price in zone, no midpoint wait
+            if in_zone:
                 return candidate
             waiting = price > midpoint if buy else price < midpoint
             if waiting and watch is None:
@@ -393,12 +439,13 @@ def find_setup(c):
     return watch
 
 def m5_confirm(symbol, direction):
+    # V10 winner: M5 break1, break previous M5 candle only
     try:
         m5 = get_candles(symbol, hours=48, timeframe="M5")[:-1]
-        last = m5[-1]
+        last, prev = m5[-1], m5[-2]
         if direction == "BUY":
-            return float(last["close"]) > float(last["open"]) and float(last["close"]) > max(float(x["high"]) for x in m5[-4:-1])
-        return float(last["close"]) < float(last["open"]) and float(last["close"]) < min(float(x["low"]) for x in m5[-4:-1])
+            return float(last["close"]) > float(last["open"]) and float(last["close"]) > float(prev["high"])
+        return float(last["close"]) < float(last["open"]) and float(last["close"]) < float(prev["low"])
     except Exception as e:
         print("M5 check fail, BLOCK for safety:", e)
         return False
@@ -406,6 +453,11 @@ def m5_confirm(symbol, direction):
 if MODE == "spreadtest":
     print("Spread result:", get_spread(SYMBOLS[0]))
     print("SPREAD TEST DONE")
+    exit()
+
+if MODE == "betest":
+    print("BE test positions count:", manage_breakeven())
+    print("BE TEST DONE")
     exit()
 
 if MODE == "charttest":
@@ -428,7 +480,11 @@ if MODE == "report":
     daily_report()
     exit()
 
-print("ICT + SMC Gold bot start - D config Midpoint + M5")
+print("ICT + SMC Gold bot start - V10 NormalBreak1 London 8-12 look36 + BE")
+open_count = manage_breakeven()
+if open_count > 0:
+    log_journal("TRADE_OPEN_MANAGER_ONLY", open_count=open_count)
+    exit(print("Trade already open, manager done, no new signal"))
 if MODE != "force" and cooldown_active():
     log_journal("COOLDOWN_BLOCK")
     exit(print("Cooldown active"))
@@ -439,7 +495,7 @@ if MODE != "force" and daily_limit_hit():
 for symbol in SYMBOLS:
     if MODE != "force" and not session_open(symbol):
         log_journal("OUTSIDE_KILL_ZONE", symbol=symbol)
-        print(symbol, "Outside kill zone, skip"); continue
+        print(symbol, "Outside London 8-12, skip"); continue
     candles_all = get_candles(symbol)
     candle_age = (datetime.now(timezone.utc) - parse_time(candles_all[-1]["datetime"])).total_seconds() / 60
     print(symbol, "Last candle age mins:", round(candle_age, 1))
@@ -454,21 +510,21 @@ for symbol in SYMBOLS:
     print(symbol, price, "H1 bias (info only):", bias, "Setup:", setup)
     if not setup:
         log_journal("NO_SETUP", symbol=symbol, price=price, bias=bias)
-        print(symbol, "NO TRADE: no sweep + CHoCH + FVG midpoint retrace"); continue
+        print(symbol, "NO TRADE: no sweep + CHoCH + FVG zone setup"); continue
     if setup.get("watch"):
         log_journal("WATCH", symbol=symbol, price=price, bias=bias, direction=setup["direction"], midpoint=round(setup["midpoint"], 2), zone=[round(setup["zone"][0], 2), round(setup["zone"][1], 2)], sweep=round(setup["sweep_level"], 2), choch=round(setup["choch"], 2), atr=round(setup["atr"], 2), disp_age=setup.get("disp_age"))
         if setup.get("disp_age", 99) <= 1:
-            send_telegram(f"👀 WATCH - NO TRADE YET\n\nPair: {symbol}\nPossible: {setup['direction']}\nPrice: {price:.2f}\nH1 Bias (info): {bias}\nLiquidity Sweep: {setup['sweep_level']:.2f} ✅\nCHoCH/MSS: {setup['choch']:.2f} ✅\nWaiting retrace to FVG midpoint: {setup['midpoint']:.2f}\nFVG Zone: {setup['zone'][0]:.2f} - {setup['zone'][1]:.2f}\n\nBot go only enter for midpoint + M5 confirm.")
+            send_telegram(f"👀 WATCH - NO TRADE YET\n\nPair: {symbol}\nPossible: {setup['direction']}\nPrice: {price:.2f}\nH1 Bias (info): {bias}\nLiquidity Sweep: {setup['sweep_level']:.2f} ✅\nCHoCH/MSS: {setup['choch']:.2f} ✅\nFVG Zone: {setup['zone'][0]:.2f} - {setup['zone'][1]:.2f}\n\nBot go enter when price enter zone + M5 break1 confirm. London 8-12 only.")
             try:
-                send_telegram_photo(make_chart(candles, setup, price), f"👀 {setup['direction']} WATCH chart - waiting midpoint {setup['midpoint']:.2f}")
+                send_telegram_photo(make_chart(candles, setup, price), f"👀 {setup['direction']} WATCH chart - FVG zone {setup['zone'][0]:.2f}-{setup['zone'][1]:.2f}")
             except Exception as e:
                 print("Chart send fail:", e)
         print(symbol, "WATCH:", setup)
         continue
     direction = setup["direction"]; atr = setup["atr"]
     if not m5_confirm(symbol, direction):
-        log_journal("M5_REJECT", symbol=symbol, price=price, bias=bias, direction=direction, midpoint=round(setup["midpoint"], 2), distance_to_midpoint=round(abs(price-setup["midpoint"]), 2), atr=round(atr, 2))
-        print(symbol, "WAIT: M5 entry never confirm"); continue
+        log_journal("M5_REJECT", symbol=symbol, price=price, bias=bias, direction=direction, midpoint=round(setup["midpoint"], 2), atr=round(atr, 2))
+        print(symbol, "WAIT: M5 break1 never confirm"); continue
     blocked_news = news_block(symbol)
     if blocked_news:
         log_journal("NEWS_BLOCK", symbol=symbol, price=price, direction=direction, news=blocked_news)
@@ -505,13 +561,13 @@ for symbol in SYMBOLS:
         trade2 = {"error": str(e)}
         trade2_ok = False
     print(symbol, "Partial TP trades:", trade1, trade2)
-    log_journal("TRADE_PLACED", symbol=symbol, price=price, bias=bias, direction=direction, entry=round(entry, 2), bid=bid, ask=ask, sl=round(sl, 2), tp1=round(tp1, 2), tp2=round(tp2, 2), risk=round(risk, 2), atr=round(atr, 2), spread=spread, midpoint=round(setup["midpoint"], 2), entry_slippage_from_midpoint=round(entry-setup["midpoint"], 2), zone=[round(setup["zone"][0], 2), round(setup["zone"][1], 2)], sweep=round(setup["sweep_level"], 2), choch=round(setup["choch"], 2), trade2_ok=trade2_ok)
+    log_journal("TRADE_PLACED", symbol=symbol, price=price, bias=bias, direction=direction, entry=round(entry, 2), bid=bid, ask=ask, sl=round(sl, 2), tp1=round(tp1, 2), tp2=round(tp2, 2), risk=round(risk, 2), atr=round(atr, 2), spread=spread, zone=[round(setup["zone"][0], 2), round(setup["zone"][1], 2)], sweep=round(setup["sweep_level"], 2), choch=round(setup["choch"], 2), trade2_ok=trade2_ok)
     warning = "" if trade2_ok else "\n\n⚠️ WARNING: TP2 leg fail, only TP1 leg dey open. Check MT5."
     if not trade2_ok:
         log_journal("TP2_LEG_FAIL", symbol=symbol, direction=direction, trade2=str(trade2))
-    send_telegram(f"🚨 ICT + SMC TRADE\n\nPair: {symbol}\nDirection: {direction}\nEntry: {entry:.2f}\nSL: {sl:.2f}\nTP1: {tp1:.2f}\nTP2: {tp2:.2f}\nSpread: {spread}\n\nH1 Bias (info): {bias}\nLiquidity Sweep: {setup['sweep_level']:.2f} ✅\nCHoCH/MSS: {setup['choch']:.2f} ✅\nFVG Zone: {setup['zone'][0]:.2f} - {setup['zone'][1]:.2f} ✅\nFVG Midpoint: {setup['midpoint']:.2f} ✅\nM5 Confirm: ✅\nKill Zone: ✅\nNews: Clear ✅\nLot: 0.01 x2{warning}")
+    send_telegram(f"🚨 ICT + SMC TRADE V10\n\nPair: {symbol}\nDirection: {direction}\nEntry: {entry:.2f}\nSL: {sl:.2f}\nTP1: {tp1:.2f}\nTP2: {tp2:.2f}\nSpread: {spread}\n\nH1 Bias (info): {bias}\nLiquidity Sweep: {setup['sweep_level']:.2f} ✅\nCHoCH/MSS: {setup['choch']:.2f} ✅\nFVG Zone: {setup['zone'][0]:.2f} - {setup['zone'][1]:.2f} ✅\nM5 Break1: ✅\nLondon 8-12: ✅\nNews: Clear ✅\nBE after TP1: Armed ✅\nLot: 0.01 x2{warning}")
     try:
-        send_telegram_photo(make_chart(candles, setup, entry, sl, tp1, tp2), f"🚨 {direction} XAU/USD chart - Entry {entry:.2f}, SL {sl:.2f}, TP1 {tp1:.2f}, TP2 {tp2:.2f}")
+        send_telegram_photo(make_chart(candles, setup, entry, sl, tp1, tp2), f"🚨 {direction} XAU/USD V10 chart - Entry {entry:.2f}, SL {sl:.2f}, TP1 {tp1:.2f}, TP2 {tp2:.2f}")
     except Exception as e:
         print("Chart send fail:", e)
     break
