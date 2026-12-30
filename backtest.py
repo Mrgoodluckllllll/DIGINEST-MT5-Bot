@@ -104,7 +104,7 @@ def find_setup(c, lookback=36, risk_cap=2.5, zone_tol=0.3):
                 return {"direction": direction, "atr": a, "extreme": extreme, "zone": (zone_low, zone_high), "disp_age": len(c)-1-disp}
     return None
 
-def in_session(dt, start_hour=8, end_hour=12):
+def in_session(dt, start_hour, end_hour):
     lagos = dt + timedelta(hours=1)
     if lagos.weekday() >= 5:
         return False
@@ -113,7 +113,6 @@ def in_session(dt, start_hour=8, end_hour=12):
 
 headers, account_id = session()
 candles = get_candles(headers, account_id, "M15", HOURS)
-h1 = get_candles(headers, account_id, "H1", HOURS)
 try:
     m5 = get_candles(headers, account_id, "M5", HOURS)
 except Exception as e:
@@ -121,38 +120,16 @@ except Exception as e:
     m5 = get_candles(headers, account_id, "M5", 4320)
 
 m5_times = [c["datetime"] for c in m5]
-h1_times = [c["datetime"] for c in h1]
 start_time = m5[0]["datetime"]
 split_time = start_time + (candles[-1]["datetime"] - start_time) / 2
 
-# H1 EMA20 / EMA50 trend, using last completed H1 candle only
-def ema_series(values, period):
-    k = 2/(period+1); out = [values[0]]
-    for v in values[1:]:
-        out.append(v*k + out[-1]*(1-k))
-    return out
-
-h1_closes = [c["close"] for c in h1]
-h1_ema20 = ema_series(h1_closes, 20)
-h1_ema50 = ema_series(h1_closes, 50)
-
-def h1_allows(dt, direction):
-    idx = bisect.bisect_right(h1_times, dt - timedelta(hours=1)) - 1
-    if idx < 50:
-        return False
-    bullish = h1_closes[idx] > h1_ema50[idx] and h1_ema20[idx] > h1_ema50[idx]
-    bearish = h1_closes[idx] < h1_ema50[idx] and h1_ema20[idx] < h1_ema50[idx]
-    return bullish if direction == "BUY" else bearish
-
-def simulate(zone_tol=0.3, use_h1=False, max_disp_age=None, lookback=36, risk_cap=2.5):
+def simulate(start_hour=8, end_hour=12, max_disp_age=None, zone_tol=0.3, lookback=36, risk_cap=2.5):
     trades, i = [], 200
     while i < len(candles)-1:
-        if not in_session(candles[i]["datetime"]) or candles[i]["datetime"] < start_time:
+        if not in_session(candles[i]["datetime"], start_hour, end_hour) or candles[i]["datetime"] < start_time:
             i += 1; continue
         setup = find_setup(candles[i-199:i+1], lookback, risk_cap, zone_tol)
         if not setup:
-            i += 1; continue
-        if use_h1 and not h1_allows(candles[i]["datetime"], setup["direction"]):
             i += 1; continue
         if max_disp_age is not None and setup["disp_age"] > max_disp_age:
             i += 1; continue
@@ -203,16 +180,17 @@ def summary(name, trades):
             f"  FirstHalf {len(first)}/{sum(t['r'] for t in first):+.2f}R | SecondHalf {len(second)}/{sum(t['r'] for t in second):+.2f}R")
 
 variants = [
-    ("1 Baseline zone 0.3", dict(zone_tol=0.3)),
-    ("2 Baseline zone 0.1", dict(zone_tol=0.1)),
-    ("3 Zone 0.3 + H1", dict(zone_tol=0.3, use_h1=True)),
-    ("4 Zone 0.1 + H1", dict(zone_tol=0.1, use_h1=True)),
-    ("5 Zone 0.3 + EarlyCancel age<=4", dict(zone_tol=0.3, max_disp_age=4)),
-    ("6 Zone 0.3 + H1 + EarlyCancel", dict(zone_tol=0.3, use_h1=True, max_disp_age=4)),
-    ("7 Zone 0.1 + H1 + EarlyCancel", dict(zone_tol=0.1, use_h1=True, max_disp_age=4)),
+    ("1 Baseline 8-12", dict(start_hour=8, end_hour=12)),
+    ("2 Session 8-16", dict(start_hour=8, end_hour=16)),
+    ("3 Session 7-16", dict(start_hour=7, end_hour=16)),
+    ("4 Session 8-12 + age<=8", dict(start_hour=8, end_hour=12, max_disp_age=8)),
+    ("5 Session 8-12 + age<=12", dict(start_hour=8, end_hour=12, max_disp_age=12)),
+    ("6 Session 8-16 + age<=8", dict(start_hour=8, end_hour=16, max_disp_age=8)),
+    ("7 Session 8-16 + age<=12", dict(start_hour=8, end_hour=16, max_disp_age=12)),
+    ("8 Session 7-16 + age<=12", dict(start_hour=7, end_hour=16, max_disp_age=12)),
 ]
 lines = [summary(name, simulate(**kwargs)) for name, kwargs in variants]
-msg = (f"🔍 H1 + EARLY CANCEL TEST - V10 NormalBreak1 London 8-12 look36 + BE\n"
+msg = (f"🔍 SESSION + AGE TEST - V10 NormalBreak1 look36 zone0.3 + BE\n"
        f"Period: {start_time.date()} to {candles[-1]['datetime'].date()} | Split: {split_time.date()} | Spread -0.05R\n\n"
        + "\n\n".join(lines))
 print(msg)
