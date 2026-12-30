@@ -44,17 +44,14 @@ def get_candles(headers, account_id, timeframe="M15", hours=None):
     print(timeframe, len(candles), candles[0]["datetime"], "to", candles[-1]["datetime"])
     return candles
 
-def m5_confirm(m5, times, m15_close_time, direction, mode="strict"):
+def m5_confirm(m5, times, m15_close_time, direction):
     idx = bisect.bisect_right(times, m15_close_time - timedelta(minutes=5)) - 1
-    if idx < 3:
+    if idx < 1:
         return False
     last = m5[idx]
     direction_ok = last["close"] > last["open"] if direction == "BUY" else last["close"] < last["open"]
-    if mode == "break1":
-        broke = last["close"] > m5[idx-1]["high"] if direction == "BUY" else last["close"] < m5[idx-1]["low"]
-        return direction_ok and broke
-    broke3 = last["close"] > max(x["high"] for x in m5[idx-3:idx]) if direction == "BUY" else last["close"] < min(x["low"] for x in m5[idx-3:idx])
-    return direction_ok and broke3
+    broke = last["close"] > m5[idx-1]["high"] if direction == "BUY" else last["close"] < m5[idx-1]["low"]
+    return direction_ok and broke
 
 def atr(c, period=14):
     ranges = [max(c[i]["high"]-c[i]["low"], abs(c[i]["high"]-c[i-1]["close"]), abs(c[i]["low"]-c[i-1]["close"])) for i in range(1, len(c))]
@@ -103,12 +100,11 @@ def find_setup(c, lookback=36, risk_cap=2.5, zone_tol=0.3):
             est_sl = extreme-a*0.2 if buy else extreme+a*0.2
             if abs(est_entry-est_sl) > a*risk_cap:
                 continue
-            # Zone tolerance test: 0.3 = current V10, 0.1 = small, 0 = strict inside zone
             if zone_low-a*zone_tol <= price <= zone_high+a*zone_tol and (price > extreme if buy else price < extreme):
-                return {"direction": direction, "atr": a, "extreme": extreme, "zone": (zone_low, zone_high)}
+                return {"direction": direction, "atr": a, "extreme": extreme, "zone": (zone_low, zone_high), "disp_age": len(c)-1-disp}
     return None
 
-def in_session(dt, start_hour, end_hour):
+def in_session(dt, start_hour=8, end_hour=12):
     lagos = dt + timedelta(hours=1)
     if lagos.weekday() >= 5:
         return False
@@ -117,85 +113,82 @@ def in_session(dt, start_hour, end_hour):
 
 headers, account_id = session()
 candles = get_candles(headers, account_id, "M15", HOURS)
+h1 = get_candles(headers, account_id, "H1", HOURS)
 try:
     m5 = get_candles(headers, account_id, "M5", HOURS)
 except Exception as e:
     print("M5 full period fail, use 4320 hours:", e)
     m5 = get_candles(headers, account_id, "M5", 4320)
+
 m5_times = [c["datetime"] for c in m5]
+h1_times = [c["datetime"] for c in h1]
 start_time = m5[0]["datetime"]
 split_time = start_time + (candles[-1]["datetime"] - start_time) / 2
 
-def simulate(entry_mode="normal", m5_mode="break1", start_hour=8, end_hour=12, lookback=36, risk_cap=2.5, zone_tol=0.3):
+# H1 EMA20 / EMA50 trend, using last completed H1 candle only
+def ema_series(values, period):
+    k = 2/(period+1); out = [values[0]]
+    for v in values[1:]:
+        out.append(v*k + out[-1]*(1-k))
+    return out
+
+h1_closes = [c["close"] for c in h1]
+h1_ema20 = ema_series(h1_closes, 20)
+h1_ema50 = ema_series(h1_closes, 50)
+
+def h1_allows(dt, direction):
+    idx = bisect.bisect_right(h1_times, dt - timedelta(hours=1)) - 1
+    if idx < 50:
+        return False
+    bullish = h1_closes[idx] > h1_ema50[idx] and h1_ema20[idx] > h1_ema50[idx]
+    bearish = h1_closes[idx] < h1_ema50[idx] and h1_ema20[idx] < h1_ema50[idx]
+    return bullish if direction == "BUY" else bearish
+
+def simulate(zone_tol=0.3, use_h1=False, max_disp_age=None, lookback=36, risk_cap=2.5):
     trades, i = [], 200
     while i < len(candles)-1:
-        if not in_session(candles[i]["datetime"], start_hour, end_hour):
-            i += 1; continue
-        if candles[i]["datetime"] < start_time:
+        if not in_session(candles[i]["datetime"]) or candles[i]["datetime"] < start_time:
             i += 1; continue
         setup = find_setup(candles[i-199:i+1], lookback, risk_cap, zone_tol)
         if not setup:
             i += 1; continue
+        if use_h1 and not h1_allows(candles[i]["datetime"], setup["direction"]):
+            i += 1; continue
+        if max_disp_age is not None and setup["disp_age"] > max_disp_age:
+            i += 1; continue
+        close_time = candles[i]["datetime"] + timedelta(minutes=15)
+        if not m5_confirm(m5, m5_times, close_time, setup["direction"]):
+            i += 1; continue
         buy = setup["direction"] == "BUY"
-        zone_low, zone_high = setup["zone"]
-        zone_mid = (zone_low + zone_high) / 2
-        entry_i = None
-        if entry_mode == "normal":
-            close_time = candles[i]["datetime"] + timedelta(minutes=15)
-            if not m5_confirm(m5, m5_times, close_time, setup["direction"], m5_mode):
-                i += 1; continue
-            entry_i = i
-        else:
-            for j in range(i+1, min(len(candles)-1, i+17)):
-                if not in_session(candles[j]["datetime"], start_hour, end_hour):
-                    continue
-                if buy and candles[j]["close"] <= setup["extreme"]:
-                    break
-                if not buy and candles[j]["close"] >= setup["extreme"]:
-                    break
-                if candles[j]["low"] <= zone_mid <= candles[j]["high"]:
-                    close_time = candles[j]["datetime"] + timedelta(minutes=15)
-                    if not m5_confirm(m5, m5_times, close_time, setup["direction"], m5_mode):
-                        continue
-                    entry_i = j
-                    break
-            if entry_i is None:
-                i += 1; continue
-        entry = candles[entry_i]["close"]
+        entry = candles[i]["close"]
         sl = setup["extreme"]-setup["atr"]*0.2 if buy else setup["extreme"]+setup["atr"]*0.2
         risk = entry-sl if buy else sl-entry
         if risk <= 0 or risk > setup["atr"]*risk_cap:
-            i = entry_i + 1; continue
+            i += 1; continue
         tp1 = entry+risk*1.5 if buy else entry-risk*1.5
         tp2 = entry+risk*3 if buy else entry-risk*3
-        result, exit_i, hit_tp1, r = "OPEN", entry_i, False, 0
-        for j in range(entry_i+1, min(len(candles), entry_i+97)):
+        result, exit_i, hit_tp1, r = "OPEN", i, False, 0
+        for j in range(i+1, min(len(candles), i+97)):
             h, l = candles[j]["high"], candles[j]["low"]
             active_sl = entry if hit_tp1 else sl
             if (l <= active_sl if buy else h >= active_sl):
                 result = "TP1_THEN_BE" if hit_tp1 else "SL"
                 r = 0.75 if hit_tp1 else -1
-                exit_i = j
-                break
+                exit_i = j; break
             if (h >= tp2 if buy else l <= tp2):
-                result, exit_i, r = "TP2", j, 2.25
-                break
+                result, exit_i, r = "TP2", j, 2.25; break
             if (h >= tp1 if buy else l <= tp1):
                 hit_tp1 = True
         else:
-            exit_i = min(len(candles)-1, entry_i+96)
-        trades.append({"time": candles[entry_i]["datetime"], "direction": setup["direction"], "result": result, "r": (r - SPREAD_R) if result != "OPEN" else 0})
+            exit_i = min(len(candles)-1, i+96)
+        trades.append({"time": candles[i]["datetime"], "direction": setup["direction"], "result": result, "r": (r-SPREAD_R) if result != "OPEN" else 0})
         i = exit_i + 2
     return trades
 
 def max_drawdown(trades):
     peak = equity = dd = 0
     for t in trades:
-        if t["result"] == "OPEN":
-            continue
-        equity += t["r"]
-        peak = max(peak, equity)
-        dd = max(dd, peak-equity)
+        equity += t["r"]; peak = max(peak, equity); dd = max(dd, peak-equity)
     return dd
 
 def summary(name, trades):
@@ -210,13 +203,16 @@ def summary(name, trades):
             f"  FirstHalf {len(first)}/{sum(t['r'] for t in first):+.2f}R | SecondHalf {len(second)}/{sum(t['r'] for t in second):+.2f}R")
 
 variants = [
-    ("1 V10 zone_tol 0.3 current", dict(zone_tol=0.3)),
-    ("2 V10 zone_tol 0.2", dict(zone_tol=0.2)),
-    ("3 V10 zone_tol 0.1", dict(zone_tol=0.1)),
-    ("4 V10 STRICT zone_tol 0", dict(zone_tol=0)),
+    ("1 Baseline zone 0.3", dict(zone_tol=0.3)),
+    ("2 Baseline zone 0.1", dict(zone_tol=0.1)),
+    ("3 Zone 0.3 + H1", dict(zone_tol=0.3, use_h1=True)),
+    ("4 Zone 0.1 + H1", dict(zone_tol=0.1, use_h1=True)),
+    ("5 Zone 0.3 + EarlyCancel age<=4", dict(zone_tol=0.3, max_disp_age=4)),
+    ("6 Zone 0.3 + H1 + EarlyCancel", dict(zone_tol=0.3, use_h1=True, max_disp_age=4)),
+    ("7 Zone 0.1 + H1 + EarlyCancel", dict(zone_tol=0.1, use_h1=True, max_disp_age=4)),
 ]
 lines = [summary(name, simulate(**kwargs)) for name, kwargs in variants]
-msg = (f"🔍 ZONE TOLERANCE TEST - V10 NormalBreak1 London 8-12 look36 + BE\n"
+msg = (f"🔍 H1 + EARLY CANCEL TEST - V10 NormalBreak1 London 8-12 look36 + BE\n"
        f"Period: {start_time.date()} to {candles[-1]['datetime'].date()} | Split: {split_time.date()} | Spread -0.05R\n\n"
        + "\n\n".join(lines))
 print(msg)
