@@ -123,14 +123,15 @@ except Exception as e:
     print("M5 full period fail, use 4320 hours:", e)
     m5 = get_candles(headers, account_id, "M5", 4320)
 m5_times = [c["datetime"] for c in m5]
-split_time = candles[-1]["datetime"] - timedelta(days=180)
+start_time = m5[0]["datetime"]
 
-def simulate(use_m5=True, midpoint_entry=False):
+def simulate(use_m5=True, midpoint_entry=False, london_only=False, be_after_tp1=False):
     trades, i = [], 200
     while i < len(candles)-1:
-        if not kill_zone(candles[i]["datetime"]):
+        zone_name = kill_zone(candles[i]["datetime"])
+        if not zone_name or (london_only and zone_name != "London"):
             i += 1; continue
-        if use_m5 and candles[i]["datetime"] < m5[0]["datetime"]:
+        if candles[i]["datetime"] < start_time:
             i += 1; continue
         setup = find_setup(candles[i-199:i+1])
         if not setup:
@@ -141,7 +142,8 @@ def simulate(use_m5=True, midpoint_entry=False):
         entry_i = None
         if midpoint_entry:
             for j in range(i+1, min(len(candles)-1, i+17)):
-                if not kill_zone(candles[j]["datetime"]):
+                entry_zone = kill_zone(candles[j]["datetime"])
+                if not entry_zone or (london_only and entry_zone != "London"):
                     continue
                 if buy and candles[j]["close"] <= setup["extreme"]:
                     break
@@ -170,9 +172,15 @@ def simulate(use_m5=True, midpoint_entry=False):
         result, exit_i, hit_tp1, r = "OPEN", entry_i, False, 0
         for j in range(entry_i+1, min(len(candles), entry_i+97)):
             h, l = candles[j]["high"], candles[j]["low"]
-            if (l <= sl if buy else h >= sl):
-                result, exit_i = ("TP1_THEN_SL" if hit_tp1 else "SL"), j
-                r = 0.25 if hit_tp1 else -1
+            active_sl = entry if (be_after_tp1 and hit_tp1) else sl
+            if (l <= active_sl if buy else h >= active_sl):
+                if hit_tp1 and be_after_tp1:
+                    result, r = "TP1_THEN_BE", 0.75
+                elif hit_tp1:
+                    result, r = "TP1_THEN_SL", 0.25
+                else:
+                    result, r = "SL", -1
+                exit_i = j
                 break
             if (h >= tp2 if buy else l <= tp2):
                 result, exit_i, r = "TP2", j, 2.25
@@ -201,27 +209,30 @@ def group_r(trades, key, value):
 
 def summary(name, trades):
     closed = [t for t in trades if t["result"] != "OPEN"]
-    open_count = len(trades) - len(closed)
     wins = sum(1 for t in closed if t["r"] > 0)
     losses = sum(1 for t in closed if t["r"] < 0)
     total = sum(t["r"] for t in closed)
     rate = wins/len(closed)*100 if closed else 0
-    old = [t for t in closed if t["time"] < split_time]
-    recent = [t for t in closed if t["time"] >= split_time]
-    return (f"{name}: {len(closed)} closed, {open_count} open, {wins}W/{losses}L, {rate:.1f}%, {total:+.2f}R, MaxDD {max_drawdown(closed):.2f}R\n"
-            f"  Old: {len(old)} trades, {sum(t['r'] for t in old):+.2f}R | Recent180: {len(recent)} trades, {sum(t['r'] for t in recent):+.2f}R\n"
+    return (f"{name}: {len(closed)} trades, {wins}W/{losses}L, {rate:.1f}%, {total:+.2f}R, MaxDD {max_drawdown(closed):.2f}R\n"
             f"  {group_r(closed,'session','London')} | {group_r(closed,'session','NewYork')} | {group_r(closed,'direction','BUY')} | {group_r(closed,'direction','SELL')}")
 
-lines = [
-    summary("A Normal + M5", simulate(True, False)),
-    summary("B Normal NO M5", simulate(False, False)),
-    summary("C Midpoint NO M5", simulate(False, True)),
-    summary("D Midpoint + M5 (live style)", simulate(True, True)),
+variants = [
+    ("A Normal+M5", dict(use_m5=True, midpoint_entry=False)),
+    ("D Midpoint+M5 live", dict(use_m5=True, midpoint_entry=True)),
+    ("A London only", dict(use_m5=True, midpoint_entry=False, london_only=True)),
+    ("D London only", dict(use_m5=True, midpoint_entry=True, london_only=True)),
+    ("C Midpoint NO M5", dict(use_m5=False, midpoint_entry=True)),
+    ("C London NO M5", dict(use_m5=False, midpoint_entry=True, london_only=True)),
+    ("A + BE after TP1", dict(use_m5=True, midpoint_entry=False, be_after_tp1=True)),
+    ("D + BE after TP1", dict(use_m5=True, midpoint_entry=True, be_after_tp1=True)),
+    ("A London + BE", dict(use_m5=True, midpoint_entry=False, london_only=True, be_after_tp1=True)),
+    ("D London + BE", dict(use_m5=True, midpoint_entry=True, london_only=True, be_after_tp1=True)),
 ]
-msg = (f"🔍 V6 PROPER BACKTEST (spread -0.05R/trade)\n"
-       f"M15: {candles[0]['datetime'].date()} to {candles[-1]['datetime'].date()} ({len(candles)} candles)\n"
-       f"M5: {m5[0]['datetime'].date()} to {m5[-1]['datetime'].date()} ({len(m5)} candles)\n"
-       f"Split: {split_time.date()}\n\n" + "\n\n".join(lines))
+lines = [summary(name, simulate(**kwargs)) for name, kwargs in variants]
+msg = (f"🔍 V7 FAIR BACKTEST - same period all variants\n"
+       f"Period: {start_time.date()} to {candles[-1]['datetime'].date()}\n"
+       f"M15 candles: {len(candles)} | M5 candles: {len(m5)} | Spread -0.05R\n\n"
+       + "\n\n".join(lines))
 print(msg)
 try:
     send_telegram(msg)
