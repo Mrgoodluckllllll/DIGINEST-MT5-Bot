@@ -427,7 +427,6 @@ def find_setup(c):
             in_zone = zone_low - atr*0.3 <= price <= zone_high + atr*0.3
             candidate = {"direction": direction, "atr": atr, "extreme": extreme, "zone": (zone_low, zone_high), "midpoint": midpoint, "sweep_level": level, "choch": choch, "disp_age": len(c) - 1 - disp}
             if in_zone:
-                # Fix 1: old setup no fit enter, even if price enter zone late
                 if candidate["disp_age"] >= 15:
                     print(f"Early cancel {direction} in zone: age {candidate['disp_age']}")
                     continue
@@ -484,15 +483,17 @@ if MODE == "report":
     daily_report()
     exit()
 
-print("ICT + SMC Gold bot start - V10 NormalBreak1 London 8-12 look36 + BE + EarlyCancel")
+print("ICT + SMC Gold bot start - V10 NormalBreak1 London 8-12 look36 + BE + EarlyCancel + FirstRunEntry")
 open_count = manage_breakeven()
-# Fix 2: if BE manager error, stop this run for safety
 if open_count < 0:
     log_journal("BE_ERROR_BLOCK")
     exit(print("BE manager error, bot stop this run for safety"))
 if open_count > 0:
     log_journal("TRADE_OPEN_MANAGER_ONLY", open_count=open_count)
     exit(print("Trade already open, manager done, no new signal"))
+if MODE != "force" and datetime.now(timezone.utc).minute % 15 >= 5:
+    log_journal("NOT_FIRST_RUN_MANAGEMENT_ONLY", minute=datetime.now(timezone.utc).minute)
+    exit(print("Not first run after M15 close - management only, no new entry"))
 if MODE != "force" and cooldown_active():
     log_journal("COOLDOWN_BLOCK")
     exit(print("Cooldown active"))
