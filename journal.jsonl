@@ -30,3 +30,4 @@
 {"time_utc": "2026-12-30T08:45:29.567870+00:00", "event": "M5_REJECT", "symbol": "XAU/USD", "price": 3555.64, "bias": "SELL", "direction": "BUY", "midpoint": 3552.52, "atr": 5.41}
 {"time_utc": "2026-12-30T08:50:26.507702+00:00", "event": "TRADE_PLACED", "symbol": "XAU/USD", "price": 3557.41, "bias": "SELL", "direction": "BUY", "entry": 3557.68, "bid": 3557.41, "ask": 3557.68, "sl": 3545.58, "tp1": 3575.83, "tp2": 3593.98, "risk": 12.1, "atr": 5.41, "spread": 0.27, "zone": [3549.66, 3555.39], "sweep": 3547.73, "choch": 3556.15, "trade2_ok": true}
 {"time_utc": "2026-12-30T08:55:21.646792+00:00", "event": "TRADE_OPEN_MANAGER_ONLY", "open_count": 2}
+{"time_utc": "2026-12-30T09:00:22.568321+00:00", "event": "TRADE_OPEN_MANAGER_ONLY", "open_count": 2}
